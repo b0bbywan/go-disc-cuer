@@ -141,7 +141,8 @@ func TestGenerateReturnsCachedSheet(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("seeding cache dir: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("cached"), 0o644); err != nil {
+	const sheet = "TITLE \"cached\"\nFILE \"cdda:///1\" WAVE\n  TRACK 01 AUDIO\n"
+	if err := os.WriteFile(path, []byte(sheet), 0o644); err != nil {
 		t.Fatalf("seeding cache file: %v", err)
 	}
 
@@ -158,7 +159,7 @@ func TestGenerateReturnsCachedSheet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading sheet: %v", err)
 	}
-	if string(content) != "cached" {
+	if string(content) != sheet {
 		t.Errorf("cached sheet was overwritten, content = %q", content)
 	}
 }
