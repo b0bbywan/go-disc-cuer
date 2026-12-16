@@ -95,9 +95,26 @@ func writeAtomic(path string, r io.Reader) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
+// lookup fetches disc metadata from one source.
+type lookup func(ctx context.Context) (*types.DiscInfo, error)
+
 // fetchDiscInfoConcurrently queries GNUDB and MusicBrainz in parallel by TOC.
-// When ctx ends, it returns ctx's error even if one source already answered.
 func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
+	return lookupConcurrently(ctx,
+		func(ctx context.Context) (*types.DiscInfo, error) {
+			return gnudb.FetchDiscInfo(ctx, cfg, strings.ReplaceAll(gnuToc, " ", "+"))
+		},
+		func(ctx context.Context) (*types.DiscInfo, error) {
+			return musicbrainz.FetchReleaseByToc(ctx, cfg, strings.ReplaceAll(mbToc, " ", "+"))
+		},
+	)
+}
+
+// lookupConcurrently runs both lookups in parallel and keeps what
+// selectDiscInfo picks. It returns only once both lookups have returned, so no
+// goroutine outlives it; each lookup is expected to return soon after ctx ends.
+// When ctx ends, it returns ctx's error even if one lookup already answered.
+func lookupConcurrently(ctx context.Context, gnudbLookup, mbLookup lookup) (*types.DiscInfo, error) {
 	var wg sync.WaitGroup
 	var gnudbInfo, mbInfo *types.DiscInfo
 	var gnudbErr, mbErr error
@@ -105,15 +122,15 @@ func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		gnudbInfo, gnudbErr = gnudb.FetchDiscInfo(ctx, cfg, strings.ReplaceAll(gnuToc, " ", "+"))
+		gnudbInfo, gnudbErr = gnudbLookup(ctx)
 	}()
 	go func() {
 		defer wg.Done()
-		mbInfo, mbErr = musicbrainz.FetchReleaseByToc(ctx, cfg, strings.ReplaceAll(mbToc, " ", "+"))
+		mbInfo, mbErr = mbLookup(ctx)
 	}()
 	wg.Wait()
 
-	// One source may have answered before ctx ended. Settling for it would
+	// One lookup may have answered before ctx ended. Settling for it would
 	// cache a sheet the caller gave up on, possibly without the MusicBrainz id.
 	if err := ctx.Err(); err != nil {
 		return nil, err
