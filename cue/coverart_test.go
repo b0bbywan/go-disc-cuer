@@ -2,6 +2,8 @@ package cue
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,7 +71,9 @@ func TestEnsureCoverArtSkipsWhenPresent(t *testing.T) {
 	})
 
 	info := &types.DiscInfo{ID: "mb-123", CoverArtPath: "/already/set.jpg"}
-	ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1")
+	if err := ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1"); err != nil {
+		t.Fatalf("ensureCoverArt() error = %v", err)
+	}
 
 	if called {
 		t.Error("ensureCoverArt should not hit the network when cover art is already set")
@@ -94,7 +98,9 @@ func TestEnsureCoverArtSetsPathOnSuccess(t *testing.T) {
 	}
 
 	info := &types.DiscInfo{ID: "mb-123"}
-	ensureCoverArt(context.Background(), &config.Config{CacheLocation: cache}, info, id)
+	if err := ensureCoverArt(context.Background(), &config.Config{CacheLocation: cache}, info, id); err != nil {
+		t.Fatalf("ensureCoverArt() error = %v", err)
+	}
 
 	want := utils.CacheCoverArtPath(cache, id)
 	if info.CoverArtPath != want {
@@ -111,10 +117,98 @@ func TestEnsureCoverArtNonFatalOnFailure(t *testing.T) {
 	})
 
 	info := &types.DiscInfo{ID: "mb-123"}
-	ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1")
+	if err := ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1"); err != nil {
+		t.Fatalf("ensureCoverArt() error = %v", err)
+	}
 
 	// Failure is logged, not propagated; the path stays empty.
 	if info.CoverArtPath != "" {
 		t.Errorf("CoverArtPath should stay empty on failure, got %q", info.CoverArtPath)
 	}
+}
+
+// hangingCoverStub points coverArtURL at a handler that sends nothing until the
+// client gives up.
+func hangingCoverStub(t *testing.T) {
+	t.Helper()
+	done := make(chan struct{})
+	coverStub(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	})
+	// Registered after coverStub, so it runs first and unblocks srv.Close.
+	t.Cleanup(func() { close(done) })
+}
+
+// assertNoFiles fails if dir holds any file: no sheet, cover or temp file.
+func assertNoFiles(t *testing.T, dir string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			t.Errorf("unexpected file left in cache: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", dir, err)
+	}
+}
+
+func TestEnsureCoverArtTimeoutNonFatal(t *testing.T) {
+	hangingCoverStub(t)
+	cache := t.TempDir()
+	if err := utils.CreateFolderIfNeeded(utils.CacheCoverArtPath(cache, "disc-1")); err != nil {
+		t.Fatalf("seeding cache dir: %v", err)
+	}
+	cfg := &config.Config{CacheLocation: cache, CoverArtTimeout: 50 * time.Millisecond}
+
+	info := &types.DiscInfo{ID: "mb-123"}
+	if err := ensureCoverArt(context.Background(), cfg, info, "disc-1"); err != nil {
+		t.Fatalf("a timeout must not be fatal, got %v", err)
+	}
+	if info.CoverArtPath != "" {
+		t.Errorf("CoverArtPath should stay empty on timeout, got %q", info.CoverArtPath)
+	}
+	assertNoFiles(t, cache)
+}
+
+func TestEnsureCoverArtCancelledIsFatal(t *testing.T) {
+	hangingCoverStub(t)
+	cache := t.TempDir()
+	if err := utils.CreateFolderIfNeeded(utils.CacheCoverArtPath(cache, "disc-1")); err != nil {
+		t.Fatalf("seeding cache dir: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	info := &types.DiscInfo{ID: "mb-123"}
+	err := ensureCoverArt(ctx, &config.Config{CacheLocation: cache}, info, "disc-1")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ensureCoverArt() error = %v, want context.Canceled", err)
+	}
+	assertNoFiles(t, cache)
+}
+
+// TestResolveCancelledDuringCoverArt checks that a sheet whose cover download
+// was cut short by cancellation is not cached without its cover.
+func TestResolveCancelledDuringCoverArt(t *testing.T) {
+	hangingCoverStub(t)
+	cache := t.TempDir()
+	cfg := &config.Config{CacheLocation: cache}
+	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
+		return &types.DiscInfo{ID: "mb-123", Artist: "A", Title: "T", Tracks: []string{"x"}}, nil
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	if _, err := g.Resolve(ctx, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Resolve() error = %v, want context.Canceled", err)
+	}
+	assertNoFiles(t, cache)
 }

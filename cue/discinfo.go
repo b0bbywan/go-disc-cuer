@@ -23,17 +23,23 @@ import (
 var coverArtURL = "https://coverartarchive.org/release"
 
 // ensureCoverArt downloads the front cover into the cache when info has none.
-// Failures are logged, not fatal: a sheet without cover is still valid.
-func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id string) {
+// A failed download is logged, not fatal: a sheet without cover is still valid.
+// The end of ctx is the exception and is returned: the sheet would otherwise be
+// cached without a cover only because the download was cut short.
+func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id string) error {
 	if info.CoverArtPath != "" {
-		return
+		return nil
 	}
 	dst := utils.CacheCoverArtPath(cfg.GetCacheLocation(), id)
 	if err := fetchCoverArt(ctx, cfg.GetCoverArtTimeout(), info.ID, dst); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("cover art: %w", ctxErr)
+		}
 		log.Printf("cover art: %v", err)
-		return
+		return nil
 	}
 	info.CoverArtPath = dst
+	return nil
 }
 
 // fetchCoverArt saves the Cover Art Archive front image for a MusicBrainz id.
@@ -74,6 +80,7 @@ func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string)
 }
 
 // fetchDiscInfoConcurrently queries GNUDB and MusicBrainz in parallel by TOC.
+// When ctx ends, it returns ctx's error even if one source already answered.
 func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
 	var wg sync.WaitGroup
 	var gnudbInfo, mbInfo *types.DiscInfo
@@ -90,6 +97,11 @@ func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, 
 	}()
 	wg.Wait()
 
+	// One source may have answered before ctx ended. Settling for it would
+	// cache a sheet the caller gave up on, possibly without the MusicBrainz id.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return selectDiscInfo(gnudbInfo, gnudbErr, mbInfo, mbErr)
 }
 

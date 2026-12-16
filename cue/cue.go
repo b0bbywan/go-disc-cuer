@@ -88,8 +88,13 @@ type Result struct {
 // when given, otherwise from a concurrent GNUDB/MusicBrainz lookup by TOC. The
 // drive is read only when no DiscID is supplied.
 //
-// ctx cancels the network requests. Each request is also limited on its own by
-// the config's timeouts, whether or not ctx carries a deadline.
+// ctx cancels the network requests. Once it ends, Resolve returns its error
+// (errors.Is matches context.Canceled or context.DeadlineExceeded) and writes
+// nothing to the cache: no sheet, and no sheet missing a cover because the
+// download was cut short. It also returns while the drive is being read, but the
+// libdiscid call itself cannot be interrupted: it finishes in the background and
+// keeps the drive busy until then. Each request is also limited on its own by the
+// config's timeouts, whether or not ctx carries a deadline.
 func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) {
 	if g.cfg == nil {
 		return nil, errors.New("nil config")
@@ -101,9 +106,12 @@ func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) 
 	disc := discData{id: opts.DiscID}
 	if disc.id == "" {
 		var err error
-		if disc, err = g.readDisc(opts.Device); err != nil {
+		if disc, err = g.readDisc(ctx, opts.Device); err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	res := &Result{
@@ -146,8 +154,8 @@ func (g *Generator) GenerateContext(ctx context.Context, opts Options) (string, 
 }
 
 // readDisc reads the drive once and computes the cache id and both TOCs.
-func (g *Generator) readDisc(device string) (discData, error) {
-	disc, err := g.openDisc(device)
+func (g *Generator) readDisc(ctx context.Context, device string) (discData, error) {
+	disc, err := g.openDiscContext(ctx, device)
 	if err != nil {
 		return discData{}, err
 	}
@@ -162,6 +170,36 @@ func (g *Generator) readDisc(device string) (discData, error) {
 		return discData{}, fmt.Errorf("get musicbrainz toc: %w", err)
 	}
 	return discData{id: id, gnuToc: gnuToc, mbToc: mbToc}, nil
+}
+
+// openDiscContext is openDisc returning as soon as ctx ends. The blocking
+// libdiscid call cannot be interrupted: once abandoned, it goes on in its
+// goroutine, which then closes the disc nobody is waiting for.
+func (g *Generator) openDiscContext(ctx context.Context, device string) (readableDisc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		disc readableDisc
+		err  error
+	}
+	opened := make(chan result)
+	go func() {
+		disc, err := g.openDisc(device)
+		select {
+		case opened <- result{disc, err}:
+		case <-ctx.Done():
+			if err == nil {
+				disc.Close()
+			}
+		}
+	}()
+	select {
+	case res := <-opened:
+		return res.disc, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // resolveInfo returns metadata from MusicBrainzID when set, else from a TOC lookup.
@@ -180,12 +218,18 @@ func resolveInfo(ctx context.Context, cfg *config.Config, opts Options, disc dis
 	return info, nil
 }
 
-// write fetches cover art if missing, renders the sheet and persists it.
+// write fetches cover art if missing, renders the sheet and persists it. It
+// writes nothing once ctx has ended.
 func write(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id, path string) (string, error) {
 	if err := utils.CreateFolderIfNeeded(path); err != nil {
 		return "", fmt.Errorf("create cache dir for %s: %w", path, err)
 	}
-	ensureCoverArt(ctx, cfg, info, id)
+	if err := ensureCoverArt(ctx, cfg, info, id); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(path, renderCue(info), 0o644); err != nil {
 		return "", fmt.Errorf("write cue %s: %w", path, err)
 	}
