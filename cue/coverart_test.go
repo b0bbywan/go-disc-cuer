@@ -1,12 +1,15 @@
 package cue
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/types"
 	"github.com/b0bbywan/go-disc-cuer/utils"
 )
@@ -32,7 +35,7 @@ func TestFetchCoverArt(t *testing.T) {
 	})
 
 	dst := filepath.Join(t.TempDir(), "cover.jpg")
-	if err := fetchCoverArt("mb-123", dst); err != nil {
+	if err := fetchCoverArt(context.Background(), time.Second, "mb-123", dst); err != nil {
 		t.Fatalf("fetchCoverArt() error = %v", err)
 	}
 
@@ -51,7 +54,7 @@ func TestFetchCoverArtStatusError(t *testing.T) {
 	})
 
 	dst := filepath.Join(t.TempDir(), "cover.jpg")
-	if err := fetchCoverArt("mb-123", dst); err == nil {
+	if err := fetchCoverArt(context.Background(), time.Second, "mb-123", dst); err == nil {
 		t.Fatal("expected error on 404, got nil")
 	}
 	if _, err := os.Stat(dst); err == nil {
@@ -66,7 +69,7 @@ func TestEnsureCoverArtSkipsWhenPresent(t *testing.T) {
 	})
 
 	info := &types.DiscInfo{ID: "mb-123", CoverArtPath: "/already/set.jpg"}
-	ensureCoverArt(t.TempDir(), info, "disc-1")
+	ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1")
 
 	if called {
 		t.Error("ensureCoverArt should not hit the network when cover art is already set")
@@ -91,7 +94,7 @@ func TestEnsureCoverArtSetsPathOnSuccess(t *testing.T) {
 	}
 
 	info := &types.DiscInfo{ID: "mb-123"}
-	ensureCoverArt(cache, info, id)
+	ensureCoverArt(context.Background(), &config.Config{CacheLocation: cache}, info, id)
 
 	want := utils.CacheCoverArtPath(cache, id)
 	if info.CoverArtPath != want {
@@ -108,7 +111,7 @@ func TestEnsureCoverArtNonFatalOnFailure(t *testing.T) {
 	})
 
 	info := &types.DiscInfo{ID: "mb-123"}
-	ensureCoverArt(t.TempDir(), info, "disc-1")
+	ensureCoverArt(context.Background(), &config.Config{CacheLocation: t.TempDir()}, info, "disc-1")
 
 	// Failure is logged, not propagated; the path stays empty.
 	if info.CoverArtPath != "" {

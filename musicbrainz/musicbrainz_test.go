@@ -1,11 +1,15 @@
 package musicbrainz
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/types"
 )
 
@@ -47,7 +51,7 @@ func TestFetchReleaseByID(t *testing.T) {
 		}
 	})
 
-	info, err := FetchReleaseByID("mb-123")
+	info, err := FetchReleaseByID(context.Background(), &config.Config{}, "mb-123")
 	if err != nil {
 		t.Fatalf("FetchReleaseByID() error = %v", err)
 	}
@@ -61,7 +65,7 @@ func TestFetchReleaseByToc(t *testing.T) {
 		}
 	})
 
-	info, err := FetchReleaseByToc("1+2+3")
+	info, err := FetchReleaseByToc(context.Background(), &config.Config{}, "1+2+3")
 	if err != nil {
 		t.Fatalf("FetchReleaseByToc() error = %v", err)
 	}
@@ -75,7 +79,7 @@ func TestFetchReleaseByTocNoMatch(t *testing.T) {
 		}
 	})
 
-	if _, err := FetchReleaseByToc("1+2+3"); err == nil {
+	if _, err := FetchReleaseByToc(context.Background(), &config.Config{}, "1+2+3"); err == nil {
 		t.Fatal("expected error when no releases are returned, got nil")
 	}
 }
@@ -85,7 +89,7 @@ func TestFetchJSONStatusError(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	})
 
-	if _, err := FetchReleaseByID("mb-123"); err == nil {
+	if _, err := FetchReleaseByID(context.Background(), &config.Config{}, "mb-123"); err == nil {
 		t.Fatal("expected error on non-200 status, got nil")
 	}
 }
@@ -131,6 +135,59 @@ func TestConvertReleaseToDiscInfoMissingData(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := convertReleaseToDiscInfo(tt.release); err == nil {
 				t.Errorf("convertReleaseToDiscInfo(%s) expected error, got nil", tt.name)
+			}
+		})
+	}
+}
+
+// hangingServer points mbURL at a handler that sends nothing until the client
+// gives up, or that stalls mid-body when partial is set.
+func hangingServer(t *testing.T, partial bool) {
+	t.Helper()
+	done := make(chan struct{})
+	stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if partial {
+			_, _ = w.Write([]byte(`{"id": "mb-`))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	})
+	// Registered after stubServer, so it runs first and unblocks srv.Close.
+	t.Cleanup(func() { close(done) })
+}
+
+func TestFetchJSONCancelled(t *testing.T) {
+	hangingServer(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	_, err := FetchReleaseByID(ctx, &config.Config{}, "mb-123")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("FetchReleaseByID() error = %v, want context.Canceled", err)
+	}
+}
+
+func TestFetchJSONTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		partial bool
+	}{
+		{name: "no response", partial: false},
+		{name: "stalled body", partial: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hangingServer(t, tt.partial)
+			cfg := &config.Config{HTTPTimeout: 50 * time.Millisecond}
+
+			start := time.Now()
+			if _, err := FetchReleaseByToc(context.Background(), cfg, "1+2+3"); err == nil {
+				t.Fatal("expected a timeout error, got nil")
+			}
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Errorf("request took %v, the 50ms timeout was not applied", elapsed)
 			}
 		})
 	}

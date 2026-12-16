@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/gnudb"
@@ -22,12 +24,12 @@ var coverArtURL = "https://coverartarchive.org/release"
 
 // ensureCoverArt downloads the front cover into the cache when info has none.
 // Failures are logged, not fatal: a sheet without cover is still valid.
-func ensureCoverArt(cacheLocation string, info *types.DiscInfo, id string) {
+func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id string) {
 	if info.CoverArtPath != "" {
 		return
 	}
-	dst := utils.CacheCoverArtPath(cacheLocation, id)
-	if err := fetchCoverArt(info.ID, dst); err != nil {
+	dst := utils.CacheCoverArtPath(cfg.GetCacheLocation(), id)
+	if err := fetchCoverArt(ctx, cfg.GetCoverArtTimeout(), info.ID, dst); err != nil {
 		log.Printf("cover art: %v", err)
 		return
 	}
@@ -35,10 +37,16 @@ func ensureCoverArt(cacheLocation string, info *types.DiscInfo, id string) {
 }
 
 // fetchCoverArt saves the Cover Art Archive front image for a MusicBrainz id.
-func fetchCoverArt(mbID, dst string) error {
+// The request is bound to ctx and limited to timeout, download included.
+func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string) error {
 	url := fmt.Sprintf("%s/%s/front", coverArtURL, mbID)
 	log.Printf("cover art: GET %s", url)
-	resp, err := http.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -66,7 +74,7 @@ func fetchCoverArt(mbID, dst string) error {
 }
 
 // fetchDiscInfoConcurrently queries GNUDB and MusicBrainz in parallel by TOC.
-func fetchDiscInfoConcurrently(cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
+func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
 	var wg sync.WaitGroup
 	var gnudbInfo, mbInfo *types.DiscInfo
 	var gnudbErr, mbErr error
@@ -74,11 +82,11 @@ func fetchDiscInfoConcurrently(cfg *config.Config, gnuToc, mbToc string) (*types
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		gnudbInfo, gnudbErr = gnudb.FetchDiscInfo(cfg, strings.ReplaceAll(gnuToc, " ", "+"))
+		gnudbInfo, gnudbErr = gnudb.FetchDiscInfo(ctx, cfg, strings.ReplaceAll(gnuToc, " ", "+"))
 	}()
 	go func() {
 		defer wg.Done()
-		mbInfo, mbErr = musicbrainz.FetchReleaseByToc(strings.ReplaceAll(mbToc, " ", "+"))
+		mbInfo, mbErr = musicbrainz.FetchReleaseByToc(ctx, cfg, strings.ReplaceAll(mbToc, " ", "+"))
 	}()
 	wg.Wait()
 

@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,7 +103,7 @@ func TestWriteCreatesSheet(t *testing.T) {
 		CoverArtPath: "/already/set.jpg", // non-empty: skips network cover fetch
 	}
 
-	got, err := write(dir, info, id, path)
+	got, err := write(context.Background(), &config.Config{CacheLocation: dir}, info, id, path)
 	if err != nil {
 		t.Fatalf("write() error = %v", err)
 	}
