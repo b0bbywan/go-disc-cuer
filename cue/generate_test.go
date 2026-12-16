@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uploadedlobster.com/discid"
 
@@ -168,5 +169,92 @@ func TestResolveResult(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cached.Info, want) {
 		t.Errorf("cached Result.Info = %+v, want %+v", cached.Info, want)
+	}
+}
+
+func TestResolveCancelledDuringLookup(t *testing.T) {
+	t.Parallel()
+	cache := t.TempDir()
+	cfg := &config.Config{CacheLocation: cache}
+	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(ctx context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	if _, err := g.Resolve(ctx, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Resolve() error = %v, want context.Canceled", err)
+	}
+	if utils.CheckIfPlaylistExists(utils.CachePlaylistPath(cache, issue9DiscID)) {
+		t.Error("no sheet should be written after cancellation")
+	}
+}
+
+func TestResolveAlreadyCancelled(t *testing.T) {
+	t.Parallel()
+	opened := false
+	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (readableDisc, error) {
+		opened = true
+		return discid.Parse(issue9MBTOC)
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := g.Resolve(ctx, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Resolve() error = %v, want context.Canceled", err)
+	}
+	if opened {
+		t.Error("the drive should not be read once ctx has ended")
+	}
+}
+
+// closeSpy reports when the disc it wraps is closed.
+type closeSpy struct {
+	readableDisc
+	closed chan struct{}
+}
+
+func (d closeSpy) Close() {
+	d.readableDisc.Close()
+	close(d.closed)
+}
+
+func TestResolveCancelledDuringDiscRead(t *testing.T) {
+	t.Parallel()
+	reading, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (readableDisc, error) {
+		close(reading)
+		<-release // a drive that does not answer
+		disc, err := discid.Parse(issue9MBTOC)
+		return closeSpy{disc, closed}, err
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Resolve(ctx, Options{})
+		done <- err
+	}()
+	<-reading
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Resolve() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Resolve() still waits for the drive after cancellation")
+	}
+
+	// The abandoned read ends later: its disc must still be released.
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the disc of an abandoned read was never closed")
 	}
 }
