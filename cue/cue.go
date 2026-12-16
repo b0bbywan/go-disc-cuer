@@ -1,11 +1,12 @@
 package cue
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
-	"os"
 	"strings"
 
 	"go.uploadedlobster.com/discid"
@@ -84,9 +85,11 @@ type Result struct {
 
 // Resolve resolves disc metadata and writes a CUE sheet to the cache. A cached
 // sheet is reused unless Overwrite is set; in that case no network call is made
-// and Result.Info is read back from the sheet. Metadata comes from MusicBrainzID
-// when given, otherwise from a concurrent GNUDB/MusicBrainz lookup by TOC. The
-// drive is read only when no DiscID is supplied.
+// and Result.Info is read back from the sheet. A cached sheet that is corrupt (a
+// *ParseError) or not readable by this user is fetched again and replaced; any
+// other read error is returned. Metadata comes from MusicBrainzID when given,
+// otherwise from a concurrent GNUDB/MusicBrainz lookup by TOC. The drive is read
+// only when no DiscID is supplied.
 //
 // ctx cancels the network requests. Once it ends, Resolve returns its error
 // (errors.Is matches context.Canceled or context.DeadlineExceeded) and writes
@@ -120,11 +123,14 @@ func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) 
 	}
 	if !opts.Overwrite && utils.CheckIfPlaylistExists(res.CuePath) {
 		info, err := Read(res.CuePath)
-		if err != nil {
+		if err == nil {
+			res.Info = info
+			return res, nil
+		}
+		if !replaceable(err) {
 			return nil, err
 		}
-		res.Info = info
-		return res, nil
+		log.Printf("cached sheet unusable, fetching it again: %v", err)
 	}
 
 	info, err := g.resolve(ctx, opts, disc)
@@ -136,6 +142,14 @@ func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) 
 	}
 	res.Info = info
 	return res, nil
+}
+
+// replaceable reports whether a new sheet can fix the error Read returned for a
+// cached one: its content or its permissions are wrong. An I/O error or a folder
+// in its place would not be.
+func replaceable(err error) bool {
+	var parseErr *ParseError
+	return errors.As(err, &parseErr) || errors.Is(err, fs.ErrPermission)
 }
 
 // Generate is GenerateContext with a context that never ends: requests are
@@ -230,7 +244,7 @@ func write(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id, pa
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, renderCue(info), 0o644); err != nil {
+	if err := writeAtomic(path, bytes.NewReader(renderCue(info))); err != nil {
 		return "", fmt.Errorf("write cue %s: %w", path, err)
 	}
 	log.Printf("playlist generated at %s", path)

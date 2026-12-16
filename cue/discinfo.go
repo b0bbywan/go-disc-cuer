@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +44,8 @@ func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInf
 }
 
 // fetchCoverArt saves the Cover Art Archive front image for a MusicBrainz id.
-// The request is bound to ctx and limited to timeout, download included.
+// The request is bound to ctx and limited to timeout, download included. dst is
+// replaced only by a complete image: a failed download leaves nothing behind.
 func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string) error {
 	url := fmt.Sprintf("%s/%s/front", coverArtURL, mbID)
 	log.Printf("cover art: GET %s", url)
@@ -64,19 +66,33 @@ func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string)
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
+	return writeAtomic(dst, resp.Body)
+}
 
-	file, err := os.Create(dst)
+// writeAtomic writes r to path through a temporary file in the same folder,
+// renamed into place only once complete, so path never holds a partial file:
+// an interrupted write must not leave a truncated sheet or cover in the cache.
+func writeAtomic(path string, r io.Reader) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := file.Close(); err != nil {
-			log.Printf("cover art: closing %s: %v", dst, err)
+		if err != nil {
+			_ = os.Remove(tmp.Name())
 		}
 	}()
-
-	_, err = io.Copy(file, resp.Body)
-	return err
+	if _, err = io.Copy(tmp, r); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // fetchDiscInfoConcurrently queries GNUDB and MusicBrainz in parallel by TOC.

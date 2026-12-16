@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
@@ -192,6 +193,15 @@ func TestEnsureCoverArtCancelledIsFatal(t *testing.T) {
 		t.Fatalf("ensureCoverArt() error = %v, want context.Canceled", err)
 	}
 	assertNoFiles(t, cache)
+}
+
+func TestWriteAtomicFailureLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "cover.jpg")
+	if err := writeAtomic(dst, iotest.ErrReader(errors.New("cut"))); err == nil {
+		t.Fatal("expected the reader error, got nil")
+	}
+	assertNoFiles(t, dir)
 }
 
 // TestResolveCancelledDuringCoverArt checks that a sheet whose cover download
