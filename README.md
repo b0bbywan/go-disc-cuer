@@ -104,6 +104,8 @@ The tool loads configurations in the following order of priority:
     gnuDbUrl: "https://gnudb.gnudb.org"      # (default)
     cacheLocation: "/var/cache/disc-cuer"    # (root default, else ~/.cache/disc-cuer)
     device: "/dev/sr0"                       # (default)
+    httpTimeout: "10s"                       # (default) one GNUDB or MusicBrainz request; no unit means seconds
+    coverArtTimeout: "30s"                   # (default) one cover download; no unit means seconds
     ```
 
     ```bash
