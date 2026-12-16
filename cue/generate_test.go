@@ -172,6 +172,74 @@ func TestResolveResult(t *testing.T) {
 	}
 }
 
+func TestResolveReplacesUnusableCachedSheet(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		mode    os.FileMode
+	}{
+		{"corrupt", "", 0o644},
+		{"permission denied", "TITLE \"stale\"\n  TRACK 01 AUDIO\n", 0o000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.mode == 0 && os.Geteuid() == 0 {
+				t.Skip("root reads files whatever their mode")
+			}
+			cache := t.TempDir()
+			path := utils.CachePlaylistPath(cache, issue9DiscID)
+			if err := utils.CreateFolderIfNeeded(path); err != nil {
+				t.Fatalf("creating cache dir: %v", err)
+			}
+			if err := os.WriteFile(path, []byte(tt.content), tt.mode); err != nil {
+				t.Fatalf("seeding sheet: %v", err)
+			}
+
+			want := &types.DiscInfo{Artist: "A", Title: "T", Tracks: []string{"x"}, CoverArtPath: "/c.jpg"}
+			g := New(&config.Config{CacheLocation: cache}, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
+				return want, nil
+			}))
+			res, err := g.Resolve(context.Background(), Options{})
+			if err != nil {
+				t.Fatalf("Resolve() error = %v", err)
+			}
+			if res.Info != want {
+				t.Errorf("Result.Info = %+v, want the fetched %+v", res.Info, want)
+			}
+			// The sheet was replaced, so the next call hits the cache.
+			got, err := Read(path)
+			if err != nil {
+				t.Fatalf("Read() after Resolve error = %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("sheet on disk = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveReturnsOtherReadErrors(t *testing.T) {
+	t.Parallel()
+	cache := t.TempDir()
+	// A folder in place of the sheet: fetching again could not replace it.
+	if err := os.MkdirAll(utils.CachePlaylistPath(cache, issue9DiscID), 0o755); err != nil {
+		t.Fatalf("creating folder: %v", err)
+	}
+	resolved := false
+	g := New(&config.Config{CacheLocation: cache}, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
+		resolved = true
+		return nil, errors.New("unexpected lookup")
+	}))
+	if _, err := g.Resolve(context.Background(), Options{}); err == nil {
+		t.Fatal("Resolve() expected a read error, got nil")
+	}
+	if resolved {
+		t.Error("the metadata should not be fetched when the sheet cannot be replaced")
+	}
+}
+
 func TestResolveCancelledDuringLookup(t *testing.T) {
 	t.Parallel()
 	cache := t.TempDir()
