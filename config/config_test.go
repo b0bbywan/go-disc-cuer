@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -127,5 +128,70 @@ func TestGetCacheLocation(t *testing.T) {
 	cfg := &Config{CacheLocation: "/some/path"}
 	if cfg.GetCacheLocation() != "/some/path" {
 		t.Errorf("GetCacheLocation() = %q, want /some/path", cfg.GetCacheLocation())
+	}
+}
+
+func TestNewConfigHTTPTimeouts(t *testing.T) {
+	resetViper(t)
+	t.Setenv("HOME", t.TempDir())
+
+	cfg, err := NewConfig("", "", "")
+	if err != nil {
+		t.Fatalf("NewConfig() error = %v", err)
+	}
+	if cfg.HTTPTimeout != DefaultHTTPTimeout || cfg.CoverArtTimeout != DefaultCoverArtTimeout {
+		t.Errorf("timeouts = %v / %v, want defaults %v / %v",
+			cfg.HTTPTimeout, cfg.CoverArtTimeout, DefaultHTTPTimeout, DefaultCoverArtTimeout)
+	}
+
+	resetViper(t)
+	t.Setenv("DISC_CUER_HTTPTIMEOUT", "3s")
+	t.Setenv("DISC_CUER_COVERARTTIMEOUT", "1m")
+	cfg, err = NewConfig("", "", "")
+	if err != nil {
+		t.Fatalf("NewConfig() error = %v", err)
+	}
+	if cfg.HTTPTimeout != 3*time.Second || cfg.CoverArtTimeout != time.Minute {
+		t.Errorf("timeouts = %v / %v, want 3s / 1m from env", cfg.HTTPTimeout, cfg.CoverArtTimeout)
+	}
+}
+
+func TestNewConfigTimeoutWithoutUnitIsSeconds(t *testing.T) {
+	resetViper(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	dir := filepath.Join(home, ".config", AppName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("httpTimeout: 30\n"), 0o644); err != nil {
+		t.Fatalf("writing config file: %v", err)
+	}
+	t.Setenv("DISC_CUER_COVERARTTIMEOUT", "1.5")
+
+	cfg, err := NewConfig("", "", "")
+	if err != nil {
+		t.Fatalf("NewConfig() error = %v", err)
+	}
+	if cfg.HTTPTimeout != 30*time.Second {
+		t.Errorf("HTTPTimeout = %v, want 30s from the config file", cfg.HTTPTimeout)
+	}
+	if cfg.CoverArtTimeout != 1500*time.Millisecond {
+		t.Errorf("CoverArtTimeout = %v, want 1.5s from env", cfg.CoverArtTimeout)
+	}
+}
+
+func TestTimeoutGettersFallBackToDefaults(t *testing.T) {
+	var cfg Config // built by hand, as library consumers and tests do
+	if got := cfg.GetHTTPTimeout(); got != DefaultHTTPTimeout {
+		t.Errorf("GetHTTPTimeout() = %v, want %v", got, DefaultHTTPTimeout)
+	}
+	if got := cfg.GetCoverArtTimeout(); got != DefaultCoverArtTimeout {
+		t.Errorf("GetCoverArtTimeout() = %v, want %v", got, DefaultCoverArtTimeout)
+	}
+	cfg.HTTPTimeout = time.Second
+	if got := cfg.GetHTTPTimeout(); got != time.Second {
+		t.Errorf("GetHTTPTimeout() = %v, want 1s", got)
 	}
 }
