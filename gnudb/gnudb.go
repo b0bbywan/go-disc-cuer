@@ -3,10 +3,12 @@ package gnudb
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -279,5 +281,12 @@ func makeGnuRequest(ctx context.Context, client *http.Client, url string) (*http
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	return client.Do(req)
+	resp, err := client.Do(req)
+	// A transport error (timeout, cancellation, DNS) quotes the full URL,
+	// hello email included: redact it before the error travels further.
+	var urlErr *neturl.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = redactHello(urlErr.URL)
+	}
+	return resp, err
 }

@@ -215,6 +215,10 @@ func TestFetchDiscInfoCancelled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("FetchDiscInfo() error = %v, want context.Canceled", err)
 	}
+	// The transport error quotes the request URL: the hello email must not leak.
+	if strings.Contains(err.Error(), "tester@example.com") {
+		t.Errorf("error leaks the hello email: %v", err)
+	}
 }
 
 func TestFetchDiscInfoTimeout(t *testing.T) {
