@@ -1,8 +1,11 @@
 package cue
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/types"
 )
@@ -57,4 +60,101 @@ func TestSelectDiscInfo(t *testing.T) {
 			t.Errorf("expected gnudb id retained when mb fails, got %q", info.ID)
 		}
 	})
+}
+
+// answer is a lookup that returns info at once.
+func answer(info *types.DiscInfo) lookup {
+	return func(context.Context) (*types.DiscInfo, error) { return info, nil }
+}
+
+func TestLookupConcurrentlyRunsInParallel(t *testing.T) {
+	t.Parallel()
+	// Each lookup waits for the other to start: run one after the other, they
+	// would never both answer.
+	gnudbStarted, mbStarted := make(chan struct{}), make(chan struct{})
+	waitFor := func(started, other chan struct{}, info *types.DiscInfo) lookup {
+		return func(context.Context) (*types.DiscInfo, error) {
+			close(started)
+			select {
+			case <-other:
+				return info, nil
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("the other lookup never started")
+			}
+		}
+	}
+
+	got, err := lookupConcurrently(context.Background(),
+		waitFor(gnudbStarted, mbStarted, &types.DiscInfo{ID: "gnudb-id", Title: "From GNUDB"}),
+		waitFor(mbStarted, gnudbStarted, &types.DiscInfo{ID: "mb-id", Title: "From MB"}),
+	)
+	if err != nil {
+		t.Fatalf("lookupConcurrently() error = %v", err)
+	}
+	// selectDiscInfo's choice: the GNUDB body with the MusicBrainz id.
+	if got.Title != "From GNUDB" || got.ID != "mb-id" {
+		t.Errorf("lookupConcurrently() = %+v, want GNUDB body with MusicBrainz id", got)
+	}
+}
+
+// TestLookupConcurrentlyCancelledAfterOneAnswer checks that an answer from one
+// source is dropped when ctx ends before the other returns, and that the call
+// waits for the slow lookup instead of leaving it running.
+func TestLookupConcurrentlyCancelledAfterOneAnswer(t *testing.T) {
+	t.Parallel()
+	info := &types.DiscInfo{ID: "id", Title: "T", Tracks: []string{"x"}}
+	for _, tt := range []struct {
+		name string
+		fast string // the source that answers before ctx ends
+	}{
+		{name: "gnudb answers", fast: "gnudb"},
+		{name: "musicbrainz answers", fast: "musicbrainz"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			answered := make(chan struct{})
+			fast := func(context.Context) (*types.DiscInfo, error) {
+				defer close(answered)
+				return info, nil
+			}
+			var slowReturned atomic.Bool
+			slow := func(ctx context.Context) (*types.DiscInfo, error) {
+				<-ctx.Done()
+				defer slowReturned.Store(true)
+				return nil, ctx.Err()
+			}
+			go func() {
+				<-answered
+				cancel()
+			}()
+
+			gnudbLookup, mbLookup := lookup(fast), lookup(slow)
+			if tt.fast == "musicbrainz" {
+				gnudbLookup, mbLookup = slow, fast
+			}
+			got, err := lookupConcurrently(ctx, gnudbLookup, mbLookup)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("lookupConcurrently() = %+v, %v; want context.Canceled", got, err)
+			}
+			if !slowReturned.Load() {
+				t.Error("lookupConcurrently returned before the slow lookup did")
+			}
+		})
+	}
+}
+
+func TestLookupConcurrentlyOneSourceFails(t *testing.T) {
+	t.Parallel()
+	fail := func(context.Context) (*types.DiscInfo, error) { return nil, errors.New("down") }
+
+	got, err := lookupConcurrently(context.Background(), fail, answer(&types.DiscInfo{ID: "mb-id", Title: "From MB"}))
+	if err != nil {
+		t.Fatalf("one failed source must not be fatal, got %v", err)
+	}
+	if got.Title != "From MB" || got.ID != "mb-id" {
+		t.Errorf("lookupConcurrently() = %+v, want the MusicBrainz answer", got)
+	}
 }
