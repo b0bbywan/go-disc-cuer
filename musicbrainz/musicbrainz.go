@@ -1,12 +1,14 @@
 package musicbrainz
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 
+	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/types"
 )
 
@@ -17,15 +19,17 @@ var mbURL = "https://musicbrainz.org/ws/2"
 // FetchReleaseByID fetches a MusicBrainz release's information based on its release ID.
 //
 // Parameters:
+//   - ctx: Cancels the request; its error is returned, wrapped, when it does.
+//   - cfg: Supplies the request timeout (Config.GetHTTPTimeout).
 //   - releaseID (string): The MusicBrainz release ID (e.g., `ab123456-7890-1234-5678-abcdef123456`).
 //
 // Returns:
 //   - *types.DiscInfo: A struct containing the release's metadata (artist, title, tracks, etc.).
 //   - error: An error if the release data cannot be fetched or parsed.
-func FetchReleaseByID(releaseID string) (*types.DiscInfo, error) {
+func FetchReleaseByID(ctx context.Context, cfg *config.Config, releaseID string) (*types.DiscInfo, error) {
 	url := fmt.Sprintf("%s/release/%s?inc=artists+recordings&fmt=json", mbURL, releaseID)
 	var release types.MBRelease
-	if err := fetchJSON(url, &release); err != nil {
+	if err := fetchJSON(ctx, cfg, url, &release); err != nil {
 		return nil, err
 	}
 	return convertReleaseToDiscInfo(release)
@@ -35,15 +39,17 @@ func FetchReleaseByID(releaseID string) (*types.DiscInfo, error) {
 // FetchReleaseByToc fetches a MusicBrainz release's information based on its TOC (Table of Contents).
 //
 // Parameters:
+//   - ctx: Cancels the request; its error is returned, wrapped, when it does.
+//   - cfg: Supplies the request timeout (Config.GetHTTPTimeout).
 //   - mbToc (string): The TOC of the disc in MusicBrainz format (e.g., `12345678`).
 //
 // Returns:
 //   - *types.DiscInfo: A struct containing the release's metadata (artist, title, tracks, etc.).
 //   - error: An error if no release data is found or if the request fails.
-func FetchReleaseByToc(mbToc string) (*types.DiscInfo, error) {
+func FetchReleaseByToc(ctx context.Context, cfg *config.Config, mbToc string) (*types.DiscInfo, error) {
 	url := fmt.Sprintf("%s/discid/-?toc=%s&inc=artists+recordings&fmt=json", mbURL, mbToc)
 	var result types.ReleaseResult
-	if err := fetchJSON(url, &result); err != nil {
+	if err := fetchJSON(ctx, cfg, url, &result); err != nil {
 		return nil, err
 	}
 
@@ -87,15 +93,24 @@ func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) 
 
 // fetchJSON performs an HTTP GET request to fetch JSON data from a URL and decodes it into the target structure.
 //
+// The request is bound to ctx and limited to cfg.GetHTTPTimeout(), response body included.
+//
 // Parameters:
+//   - ctx: Cancels the request.
+//   - cfg: Supplies the request timeout.
 //   - url (string): The URL to fetch the JSON data from.
 //   - target (interface{}): A pointer to the target structure where the JSON response will be decoded.
 //
 // Returns:
 //   - error: An error if the request fails or if the response cannot be parsed.
-func fetchJSON(url string, target interface{}) error {
+func fetchJSON(ctx context.Context, cfg *config.Config, url string, target interface{}) error {
 	log.Printf("musicbrainz: GET %s", url)
-	resp, err := http.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: cfg.GetHTTPTimeout()}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

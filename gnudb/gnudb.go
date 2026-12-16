@@ -2,6 +2,7 @@ package gnudb
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -53,27 +54,31 @@ func newGnuConfig(cuerConfig *config.Config) (*gnuConfig, error) {
 
 // FetchDiscInfo queries GNUDB to retrieve metadata about a disc.
 //
+// Both requests (query, then read) are bound to ctx, and each is limited to
+// cuerConfig.GetHTTPTimeout(), response body included.
+//
 // Parameters:
+//   - ctx: Cancels the requests; its error is returned, wrapped, when it does.
 //   - cuerConfig: The Config instance containing GNUDB settings.
 //   - gnuToc: The table of contents (TOC) of the disc.
 //
 // Returns:
 //   - *types.DiscInfo: Metadata about the disc.
 //   - error: Any error encountered during the operation.
-func FetchDiscInfo(cuerConfig *config.Config, gnuToc string) (*types.DiscInfo, error) {
+func FetchDiscInfo(ctx context.Context, cuerConfig *config.Config, gnuToc string) (*types.DiscInfo, error) {
 	gnuConfig, err := newGnuConfig(cuerConfig)
 	if err != nil {
 		return nil, fmt.Errorf("invalid GNUConfig: %w", err)
 	}
-	client := &http.Client{}
+	client := &http.Client{Timeout: cuerConfig.GetHTTPTimeout()}
 
 	// First, query GNUDB for a match
-	gnudbID, err := queryGNUDB(client, gnuConfig, gnuToc)
+	gnudbID, err := queryGNUDB(ctx, client, gnuConfig, gnuToc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query %s on gnuDB: %w", gnuToc, err)
 	}
 	// Fetch the full metadata from GNDB
-	discInfo, err := fetchFullMetadata(client, gnuConfig, gnudbID)
+	discInfo, err := fetchFullMetadata(ctx, client, gnuConfig, gnudbID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch %s (%s) metadata on gnuDB: %w", gnudbID, gnuToc, err)
 	}
@@ -84,6 +89,7 @@ func FetchDiscInfo(cuerConfig *config.Config, gnuToc string) (*types.DiscInfo, e
 // queryGNUDB performs the initial query to GNUDB to find a matching record for the given TOC.
 //
 // Parameters:
+//   - ctx: Cancels the request.
 //   - client (*http.Client): HTTP client for making requests.
 //   - gnuConfig (*gnuConfig): The gnuConfig instance containing GNUDB settings.
 //   - gnuToc (string): The disc's TOC, formatted for GNUDB queries.
@@ -91,13 +97,13 @@ func FetchDiscInfo(cuerConfig *config.Config, gnuToc string) (*types.DiscInfo, e
 // Returns:
 //   - string: The GNUDB ID of the matching record.
 //   - error: An error if the query fails, the response cannot be read, or no match is found.
-func queryGNUDB(client *http.Client, gnuConfig *gnuConfig, gnuToc string) (string, error) {
+func queryGNUDB(ctx context.Context, client *http.Client, gnuConfig *gnuConfig, gnuToc string) (string, error) {
 	if gnuConfig == nil {
 		return "", fmt.Errorf("failed to query gnudb: empty config")
 	}
 	queryURL := fmt.Sprintf("%s?cmd=cddb+query+%s&hello=%s&proto=6", gnuConfig.GnudbURL, gnuToc, gnuConfig.GnuHello)
 	log.Printf("gnudb query: GET %s", redactHello(queryURL))
-	resp, err := makeGnuRequest(client, queryURL)
+	resp, err := makeGnuRequest(ctx, client, queryURL)
 	if err != nil {
 		return "", fmt.Errorf("failed GnuRequest (%s): %w", redactHello(queryURL), err)
 	}
@@ -141,6 +147,7 @@ func extractGnuDBID(response string) (string, error) {
 // fetchFullMetadata retrieves detailed disc metadata from GNUDB using the record's ID.
 //
 // Parameters:
+//   - ctx: Cancels the request.
 //   - client (*http.Client): HTTP client for making requests.
 //   - gnuConfig (*gnuConfig): The gnuConfig instance containing GNUDB settings.
 //   - gnudbID (string): The ID of the record in GNUDB.
@@ -148,13 +155,13 @@ func extractGnuDBID(response string) (string, error) {
 // Returns:
 //   - *types.DiscInfo: A struct containing the disc's metadata (artist, title, tracks, etc.).
 //   - error: An error if the metadata cannot be retrieved or parsed.
-func fetchFullMetadata(client *http.Client, gnuConfig *gnuConfig, gnudbID string) (*types.DiscInfo, error) {
+func fetchFullMetadata(ctx context.Context, client *http.Client, gnuConfig *gnuConfig, gnudbID string) (*types.DiscInfo, error) {
 	if gnuConfig == nil {
 		return nil, fmt.Errorf("failed to fetch gnudb metadata: empty config")
 	}
 	readURL := fmt.Sprintf("%s?cmd=cddb+read+data+%s&hello=%s&proto=6", gnuConfig.GnudbURL, gnudbID, gnuConfig.GnuHello)
 	log.Printf("gnudb read: GET %s", redactHello(readURL))
-	resp, err := makeGnuRequest(client, readURL)
+	resp, err := makeGnuRequest(ctx, client, readURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed GnuRequest (%s): %w", redactHello(readURL), err)
 	}
@@ -257,15 +264,16 @@ func redactHello(url string) string {
 // makeGnuRequest performs an HTTP GET request with a predefined User-Agent header.
 //
 // Parameters:
+//   - ctx: Cancels the request.
 //   - client (*http.Client): HTTP client for making requests.
 //   - url (string): The URL to send the GET request to.
 //
 // Returns:
 //   - *http.Response: The HTTP response object.
 //   - error: An error if the request fails.
-func makeGnuRequest(client *http.Client, url string) (*http.Response, error) {
+func makeGnuRequest(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
 	userAgent := "curl/8.9.1"
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

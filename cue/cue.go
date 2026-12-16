@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -49,7 +50,7 @@ type readableDisc interface {
 type Generator struct {
 	cfg      *config.Config
 	openDisc func(device string) (readableDisc, error)
-	resolve  func(opts Options, disc discData) (*types.DiscInfo, error)
+	resolve  func(ctx context.Context, opts Options, disc discData) (*types.DiscInfo, error)
 }
 
 // Option customises a Generator. The injection points exist mainly for testing;
@@ -65,8 +66,8 @@ func New(cfg *config.Config, opts ...Option) *Generator {
 			return discid.Read(device)
 		},
 	}
-	g.resolve = func(opts Options, disc discData) (*types.DiscInfo, error) {
-		return resolveInfo(g.cfg, opts, disc)
+	g.resolve = func(ctx context.Context, opts Options, disc discData) (*types.DiscInfo, error) {
+		return resolveInfo(ctx, g.cfg, opts, disc)
 	}
 	for _, opt := range opts {
 		opt(g)
@@ -86,7 +87,10 @@ type Result struct {
 // and Result.Info is read back from the sheet. Metadata comes from MusicBrainzID
 // when given, otherwise from a concurrent GNUDB/MusicBrainz lookup by TOC. The
 // drive is read only when no DiscID is supplied.
-func (g *Generator) Resolve(opts Options) (*Result, error) {
+//
+// ctx cancels the network requests. Each request is also limited on its own by
+// the config's timeouts, whether or not ctx carries a deadline.
+func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) {
 	if g.cfg == nil {
 		return nil, errors.New("nil config")
 	}
@@ -115,20 +119,26 @@ func (g *Generator) Resolve(opts Options) (*Result, error) {
 		return res, nil
 	}
 
-	info, err := g.resolve(opts, disc)
+	info, err := g.resolve(ctx, opts, disc)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := write(g.cfg.GetCacheLocation(), info, disc.id, res.CuePath); err != nil {
+	if _, err := write(ctx, g.cfg, info, disc.id, res.CuePath); err != nil {
 		return nil, err
 	}
 	res.Info = info
 	return res, nil
 }
 
-// Generate is Resolve returning only the CUE sheet path.
+// Generate is GenerateContext with a context that never ends: requests are
+// still limited by the config's timeouts.
 func (g *Generator) Generate(opts Options) (string, error) {
-	res, err := g.Resolve(opts)
+	return g.GenerateContext(context.Background(), opts)
+}
+
+// GenerateContext is Resolve returning only the CUE sheet path.
+func (g *Generator) GenerateContext(ctx context.Context, opts Options) (string, error) {
+	res, err := g.Resolve(ctx, opts)
 	if err != nil {
 		return "", err
 	}
@@ -155,15 +165,15 @@ func (g *Generator) readDisc(device string) (discData, error) {
 }
 
 // resolveInfo returns metadata from MusicBrainzID when set, else from a TOC lookup.
-func resolveInfo(cfg *config.Config, opts Options, disc discData) (*types.DiscInfo, error) {
+func resolveInfo(ctx context.Context, cfg *config.Config, opts Options, disc discData) (*types.DiscInfo, error) {
 	if opts.MusicBrainzID != "" {
-		info, err := musicbrainz.FetchReleaseByID(opts.MusicBrainzID)
+		info, err := musicbrainz.FetchReleaseByID(ctx, cfg, opts.MusicBrainzID)
 		if err != nil {
 			return nil, fmt.Errorf("fetch musicbrainz release %s: %w", opts.MusicBrainzID, err)
 		}
 		return info, nil
 	}
-	info, err := fetchDiscInfoConcurrently(cfg, disc.gnuToc, disc.mbToc)
+	info, err := fetchDiscInfoConcurrently(ctx, cfg, disc.gnuToc, disc.mbToc)
 	if err != nil {
 		return nil, fmt.Errorf("fetch disc metadata: %w", err)
 	}
@@ -171,11 +181,11 @@ func resolveInfo(cfg *config.Config, opts Options, disc discData) (*types.DiscIn
 }
 
 // write fetches cover art if missing, renders the sheet and persists it.
-func write(cacheLocation string, info *types.DiscInfo, id, path string) (string, error) {
+func write(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id, path string) (string, error) {
 	if err := utils.CreateFolderIfNeeded(path); err != nil {
 		return "", fmt.Errorf("create cache dir for %s: %w", path, err)
 	}
-	ensureCoverArt(cacheLocation, info, id)
+	ensureCoverArt(ctx, cfg, info, id)
 	if err := os.WriteFile(path, renderCue(info), 0o644); err != nil {
 		return "", fmt.Errorf("write cue %s: %w", path, err)
 	}
@@ -190,7 +200,7 @@ func withDiscOpener(fn func(device string) (readableDisc, error)) Option {
 }
 
 // withResolver injects a metadata source, letting tests bypass the network.
-func withResolver(fn func(opts Options, disc discData) (*types.DiscInfo, error)) Option {
+func withResolver(fn func(ctx context.Context, opts Options, disc discData) (*types.DiscInfo, error)) Option {
 	return func(g *Generator) { g.resolve = fn }
 }
 

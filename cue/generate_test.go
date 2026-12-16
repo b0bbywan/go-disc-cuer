@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"context"
 	"errors"
 	"os"
 	"reflect"
@@ -35,7 +36,7 @@ func TestGenerateEndToEnd(t *testing.T) {
 	cfg := &config.Config{CacheLocation: cache}
 
 	var gotData discData
-	resolver := withResolver(func(_ Options, d discData) (*types.DiscInfo, error) {
+	resolver := withResolver(func(_ context.Context, _ Options, d discData) (*types.DiscInfo, error) {
 		gotData = d
 		return &types.DiscInfo{
 			Artist:       "Various",
@@ -87,7 +88,7 @@ func TestGenerateOverwrite(t *testing.T) {
 	cfg := &config.Config{CacheLocation: cache}
 
 	calls := 0
-	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ Options, _ discData) (*types.DiscInfo, error) {
+	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
 		calls++
 		return &types.DiscInfo{Artist: "A", Title: "T", Tracks: []string{"x"}, CoverArtPath: "/c.jpg"}, nil
 	}))
@@ -130,11 +131,11 @@ func TestResolveResult(t *testing.T) {
 	cfg := &config.Config{CacheLocation: cache}
 
 	want := &types.DiscInfo{Artist: "A", Title: "T", Tracks: []string{"x"}, CoverArtPath: "/c.jpg"}
-	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ Options, _ discData) (*types.DiscInfo, error) {
+	g := New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
 		return want, nil
 	}))
 
-	res, err := g.Resolve(Options{})
+	res, err := g.Resolve(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
 	}
@@ -151,11 +152,11 @@ func TestResolveResult(t *testing.T) {
 	// A cache hit keeps ID and CuePath and reads the metadata back from the
 	// sheet, without resolving again.
 	resolved := 0
-	g = New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ Options, _ discData) (*types.DiscInfo, error) {
+	g = New(cfg, parsedDiscOpener(issue9MBTOC), withResolver(func(_ context.Context, _ Options, _ discData) (*types.DiscInfo, error) {
 		resolved++
 		return want, nil
 	}))
-	cached, err := g.Resolve(Options{})
+	cached, err := g.Resolve(context.Background(), Options{})
 	if err != nil {
 		t.Fatalf("cached Resolve() error = %v", err)
 	}
