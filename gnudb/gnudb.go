@@ -26,8 +26,9 @@ const (
 )
 
 type gnuConfig struct {
-	GnuHello string
-	GnudbURL string
+	GnuHello  string
+	GnudbURL  string
+	UserAgent string
 }
 
 // newGnuConfig initializes the GNUDB configuration based on the provided application configuration.
@@ -49,8 +50,9 @@ func newGnuConfig(cuerConfig *config.Config) (*gnuConfig, error) {
 	gnuHello := fmt.Sprintf("%s+%s+%s+%s", cuerConfig.GnuHelloEmail, hostname, cuerConfig.AppName, cuerConfig.AppVersion)
 	gnudbURL := fmt.Sprintf("%s/~cddb/cddb.cgi", cuerConfig.GnuDbUrl)
 	return &gnuConfig{
-		GnuHello: gnuHello,
-		GnudbURL: gnudbURL,
+		GnuHello:  gnuHello,
+		GnudbURL:  gnudbURL,
+		UserAgent: cuerConfig.GetUserAgent(),
 	}, nil
 }
 
@@ -105,7 +107,7 @@ func queryGNUDB(ctx context.Context, client *http.Client, gnuConfig *gnuConfig, 
 	}
 	queryURL := fmt.Sprintf("%s?cmd=cddb+query+%s&hello=%s&proto=6", gnuConfig.GnudbURL, gnuToc, gnuConfig.GnuHello)
 	log.Printf("gnudb query: GET %s", redactHello(queryURL))
-	resp, err := makeGnuRequest(ctx, client, queryURL)
+	resp, err := makeGnuRequest(ctx, client, gnuConfig.UserAgent, queryURL)
 	if err != nil {
 		return "", fmt.Errorf("failed GnuRequest (%s): %w", redactHello(queryURL), err)
 	}
@@ -163,7 +165,7 @@ func fetchFullMetadata(ctx context.Context, client *http.Client, gnuConfig *gnuC
 	}
 	readURL := fmt.Sprintf("%s?cmd=cddb+read+data+%s&hello=%s&proto=6", gnuConfig.GnudbURL, gnudbID, gnuConfig.GnuHello)
 	log.Printf("gnudb read: GET %s", redactHello(readURL))
-	resp, err := makeGnuRequest(ctx, client, readURL)
+	resp, err := makeGnuRequest(ctx, client, gnuConfig.UserAgent, readURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed GnuRequest (%s): %w", redactHello(readURL), err)
 	}
@@ -263,18 +265,18 @@ func redactHello(url string) string {
 	return url[:valStart] + "***"
 }
 
-// makeGnuRequest performs an HTTP GET request with a predefined User-Agent header.
+// makeGnuRequest performs an HTTP GET request with the given User-Agent header.
 //
 // Parameters:
 //   - ctx: Cancels the request.
 //   - client (*http.Client): HTTP client for making requests.
+//   - userAgent (string): The User-Agent header.
 //   - url (string): The URL to send the GET request to.
 //
 // Returns:
 //   - *http.Response: The HTTP response object.
 //   - error: An error if the request fails.
-func makeGnuRequest(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
-	userAgent := "curl/8.9.1"
+func makeGnuRequest(ctx context.Context, client *http.Client, userAgent, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

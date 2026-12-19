@@ -28,9 +28,13 @@ func coverStub(t *testing.T, handler http.HandlerFunc) {
 }
 
 func TestFetchCoverArt(t *testing.T) {
+	cfg := &config.Config{AppName: "my-player", AppVersion: "1.2.0"}
 	coverStub(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mb-123/front" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if got, want := r.UserAgent(), cfg.GetUserAgent(); got != want {
+			t.Errorf("User-Agent = %q, want %q", got, want)
 		}
 		if _, err := w.Write([]byte("JPEGDATA")); err != nil {
 			t.Errorf("writing response: %v", err)
@@ -38,7 +42,7 @@ func TestFetchCoverArt(t *testing.T) {
 	})
 
 	dst := filepath.Join(t.TempDir(), "cover.jpg")
-	if err := fetchCoverArt(context.Background(), time.Second, "mb-123", dst); err != nil {
+	if err := fetchCoverArt(context.Background(), cfg, "mb-123", dst); err != nil {
 		t.Fatalf("fetchCoverArt() error = %v", err)
 	}
 
@@ -56,8 +60,9 @@ func TestFetchCoverArtStatusError(t *testing.T) {
 		http.Error(w, "nope", http.StatusNotFound)
 	})
 
+	cfg := &config.Config{}
 	dst := filepath.Join(t.TempDir(), "cover.jpg")
-	if err := fetchCoverArt(context.Background(), time.Second, "mb-123", dst); err == nil {
+	if err := fetchCoverArt(context.Background(), cfg, "mb-123", dst); err == nil {
 		t.Fatal("expected error on 404, got nil")
 	}
 	if _, err := os.Stat(dst); err == nil {
