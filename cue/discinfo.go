@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/gnudb"
@@ -32,7 +31,7 @@ func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInf
 		return nil
 	}
 	dst := utils.CacheCoverArtPath(cfg.GetCacheLocation(), id)
-	if err := fetchCoverArt(ctx, cfg.GetCoverArtTimeout(), info.ID, dst); err != nil {
+	if err := fetchCoverArt(ctx, cfg, info.ID, dst); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("cover art: %w", ctxErr)
 		}
@@ -44,16 +43,18 @@ func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInf
 }
 
 // fetchCoverArt saves the Cover Art Archive front image for a MusicBrainz id.
-// The request is bound to ctx and limited to timeout, download included. dst is
-// replaced only by a complete image: a failed download leaves nothing behind.
-func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string) error {
+// The request is bound to ctx and limited to cfg.GetCoverArtTimeout(), download
+// included. dst is replaced only by a complete image: a failed download leaves
+// nothing behind.
+func fetchCoverArt(ctx context.Context, cfg *config.Config, mbID, dst string) error {
 	url := fmt.Sprintf("%s/%s/front", coverArtURL, mbID)
 	log.Printf("cover art: GET %s", url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: timeout}
+	req.Header.Set("User-Agent", cfg.GetUserAgent())
+	client := &http.Client{Timeout: cfg.GetCoverArtTimeout()}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

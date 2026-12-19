@@ -17,7 +17,15 @@ import (
 // exact match, then a `cddb read data` returning the record body.
 func gnudbStub(t *testing.T, queryBody, readBody string) *config.Config {
 	t.Helper()
+	cfg := &config.Config{
+		AppName:       "disc-cuer",
+		AppVersion:    "test",
+		GnuHelloEmail: "tester@example.com",
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.UserAgent(), cfg.GetUserAgent(); got != want {
+			t.Errorf("User-Agent = %q, want %q", got, want)
+		}
 		cmd := r.URL.Query().Get("cmd")
 		switch {
 		case strings.Contains(cmd, "query"):
@@ -33,12 +41,8 @@ func gnudbStub(t *testing.T, queryBody, readBody string) *config.Config {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return &config.Config{
-		AppName:       "disc-cuer",
-		AppVersion:    "test",
-		GnuHelloEmail: "tester@example.com",
-		GnuDbUrl:      srv.URL,
-	}
+	cfg.GnuDbUrl = srv.URL
+	return cfg
 }
 
 const gnudbReadBody = `# xmcd
