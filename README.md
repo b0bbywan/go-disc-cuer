@@ -135,8 +135,9 @@ import (
     "github.com/b0bbywan/go-disc-cuer/cue"
 )
 
-// Your app's identity is what the GNUDB hello reports; pass "" to fall back to
-// disc-cuer's own defaults. The third argument overrides the cache base folder.
+// Your app's identity is what the User-Agent and the GNUDB hello report; pass ""
+// to fall back to disc-cuer's own defaults. The third argument overrides the
+// cache base folder.
 cfg, err := config.NewConfig("my-app", "1.2.3", "")
 if err != nil {
     return err
@@ -147,6 +148,10 @@ path, err := cue.New(cfg).Generate(cue.Options{
     Overwrite: true,
 })
 ```
+
+GNUDB refuses the applications it does not know, whatever the email: see
+[how to use GNUDB](https://gnudb.org/howtognudb.php) before passing your own app
+name. Lookups then rely on MusicBrainz alone.
 
 `Options` also accepts `DiscID` + `MusicBrainzID` to bypass the drive/TOC lookup
 and target a specific release.
