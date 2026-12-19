@@ -119,7 +119,7 @@ func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) 
 //
 // Parameters:
 //   - ctx: Cancels the request, and the wait before the next one.
-//   - cfg: Supplies the request timeout.
+//   - cfg: Supplies the request timeout and the User-Agent.
 //   - url (string): The URL to fetch the JSON data from.
 //   - target (interface{}): A pointer to the target structure where the JSON response will be decoded.
 //
@@ -128,7 +128,7 @@ func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) 
 func fetchJSON(ctx context.Context, cfg *config.Config, url string, target interface{}) error {
 	client := &http.Client{Timeout: cfg.GetHTTPTimeout()}
 	for attempt := 1; ; attempt++ {
-		err := getJSON(ctx, client, url, target)
+		err := getJSON(ctx, client, cfg.GetUserAgent(), url, target)
 		var busy *busyError
 		if !errors.As(err, &busy) || attempt == maxAttempts || busy.retryAfter > maxRetryAfter {
 			return err
@@ -143,12 +143,13 @@ func fetchJSON(ctx context.Context, cfg *config.Config, url string, target inter
 }
 
 // getJSON is one request of fetchJSON. It fails with a *busyError on a 503.
-func getJSON(ctx context.Context, client *http.Client, url string, target interface{}) error {
+func getJSON(ctx context.Context, client *http.Client, userAgent, url string, target interface{}) error {
 	log.Printf("musicbrainz: GET %s", url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

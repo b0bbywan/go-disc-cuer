@@ -14,6 +14,9 @@ import (
 // AppName is the standalone binary's fixed identity.
 const AppName = "disc-cuer"
 
+// projectURL is the contact given in the User-Agent.
+const projectURL = "https://github.com/b0bbywan/go-disc-cuer"
+
 // AppVersion is the standalone binary's version. It is a var, not a const, so a
 // release build can stamp it through the linker:
 //
@@ -121,6 +124,20 @@ func NewConfig(appName, appVersion, baseCacheFolder string) (*Config, error) {
 //   - string: The cache folder path.
 func (c *Config) GetCacheLocation() string {
 	return c.CacheLocation
+}
+
+// GetUserAgent returns the User-Agent naming the application, in the format
+// MusicBrainz asks for: name/version ( contact ). The contact is this project,
+// never GnuHelloEmail, which the user gave for GNUDB only.
+func (c *Config) GetUserAgent() string {
+	name, version := c.AppName, c.AppVersion
+	if name == "" {
+		name = AppName
+	}
+	if version == "" {
+		version = AppVersion
+	}
+	return fmt.Sprintf("%s/%s ( %s )", name, version, projectURL)
 }
 
 // GetHTTPTimeout returns the timeout of one GNUDB or MusicBrainz request.
