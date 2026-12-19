@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +92,87 @@ func TestFetchJSONStatusError(t *testing.T) {
 
 	if _, err := FetchReleaseByID(context.Background(), &config.Config{}, "mb-123"); err == nil {
 		t.Fatal("expected error on non-200 status, got nil")
+	}
+}
+
+// busyServer points mbURL at a handler that answers 503 with the given
+// Retry-After to the first busy requests, then the release. It returns the
+// number of requests received.
+func busyServer(t *testing.T, busy int32, retryAfter string) *atomic.Int32 {
+	t.Helper()
+	var requests atomic.Int32
+	stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= busy {
+			w.Header().Set("Retry-After", retryAfter)
+			http.Error(w, `{"error": "busy"}`, http.StatusServiceUnavailable)
+			return
+		}
+		if _, err := w.Write([]byte(releaseJSON)); err != nil {
+			t.Errorf("writing response: %v", err)
+		}
+	})
+	return &requests
+}
+
+func TestFetchJSONBusy(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		busy         int32
+		retryAfter   string
+		wantRequests int32
+		wantErr      bool
+	}{
+		{name: "answers on the last attempt", busy: maxAttempts - 1, retryAfter: "0", wantRequests: maxAttempts},
+		{name: "still busy", busy: maxAttempts, retryAfter: "0", wantRequests: maxAttempts, wantErr: true},
+		{name: "asks for too long a wait", busy: 1, retryAfter: "3600", wantRequests: 1, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := busyServer(t, tt.busy, tt.retryAfter)
+			info, err := FetchReleaseByID(context.Background(), &config.Config{}, "mb-123")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("FetchReleaseByID() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil {
+				assertSampleRelease(t, info)
+			}
+			if got := requests.Load(); got != tt.wantRequests {
+				t.Errorf("%d requests, want %d", got, tt.wantRequests)
+			}
+		})
+	}
+}
+
+func TestFetchJSONCancelledWhileWaiting(t *testing.T) {
+	requests := busyServer(t, maxAttempts, "5")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	start := time.Now()
+	if _, err := FetchReleaseByID(ctx, &config.Config{}, "mb-123"); !errors.Is(err, context.Canceled) {
+		t.Errorf("FetchReleaseByID() error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("returned after %v, the wait was not cancelled", elapsed)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("%d requests, want 1", got)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	for _, tt := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"", defaultRetryAfter},
+		{"2", 2 * time.Second},
+		{"0", 0},
+		{"-1", defaultRetryAfter},
+		{"Fri, 31 Dec 9999 23:59:59 GMT", defaultRetryAfter},
+	} {
+		if got := parseRetryAfter(tt.header); got != tt.want {
+			t.Errorf("parseRetryAfter(%q) = %v, want %v", tt.header, got, tt.want)
+		}
 	}
 }
 
