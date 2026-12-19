@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/types"
@@ -15,6 +17,25 @@ import (
 // mbURL is the MusicBrainz web service base. It is a var rather than a const so
 // tests can redirect it to a local stub server.
 var mbURL = "https://musicbrainz.org/ws/2"
+
+// MusicBrainz answers 503 to anyone while its global rate limit is reached, and
+// says when to come back, usually a second later. The waits are kept short: the
+// disc does not play until the lookup returns.
+const (
+	maxAttempts       = 3
+	defaultRetryAfter = time.Second     // when the answer does not say
+	maxRetryAfter     = 5 * time.Second // asked to wait longer, the lookup fails at once
+)
+
+// busyError is a 503 from MusicBrainz.
+type busyError struct {
+	url        string
+	retryAfter time.Duration
+}
+
+func (e *busyError) Error() string {
+	return fmt.Sprintf("server busy: status code %d from %s", http.StatusServiceUnavailable, e.url)
+}
 
 // FetchReleaseByID fetches a MusicBrainz release's information based on its release ID.
 //
@@ -93,10 +114,11 @@ func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) 
 
 // fetchJSON performs an HTTP GET request to fetch JSON data from a URL and decodes it into the target structure.
 //
-// The request is bound to ctx and limited to cfg.GetHTTPTimeout(), response body included.
+// Each request is bound to ctx and limited to cfg.GetHTTPTimeout(), response body included.
+// When MusicBrainz is busy, it is sent again, up to maxAttempts in all.
 //
 // Parameters:
-//   - ctx: Cancels the request.
+//   - ctx: Cancels the request, and the wait before the next one.
 //   - cfg: Supplies the request timeout.
 //   - url (string): The URL to fetch the JSON data from.
 //   - target (interface{}): A pointer to the target structure where the JSON response will be decoded.
@@ -104,12 +126,29 @@ func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) 
 // Returns:
 //   - error: An error if the request fails or if the response cannot be parsed.
 func fetchJSON(ctx context.Context, cfg *config.Config, url string, target interface{}) error {
+	client := &http.Client{Timeout: cfg.GetHTTPTimeout()}
+	for attempt := 1; ; attempt++ {
+		err := getJSON(ctx, client, url, target)
+		var busy *busyError
+		if !errors.As(err, &busy) || attempt == maxAttempts || busy.retryAfter > maxRetryAfter {
+			return err
+		}
+		log.Printf("musicbrainz: busy, trying again in %v", busy.retryAfter)
+		select {
+		case <-time.After(busy.retryAfter):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// getJSON is one request of fetchJSON. It fails with a *busyError on a 503.
+func getJSON(ctx context.Context, client *http.Client, url string, target interface{}) error {
 	log.Printf("musicbrainz: GET %s", url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: cfg.GetHTTPTimeout()}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -120,9 +159,22 @@ func fetchJSON(ctx context.Context, cfg *config.Config, url string, target inter
 		}
 	}()
 
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return &busyError{url: url, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("error: failed to fetch from URL %s, status code: %d", url, resp.StatusCode)
 	}
 
 	return json.NewDecoder(resp.Body).Decode(target)
+}
+
+// parseRetryAfter reads a Retry-After header given in seconds, as MusicBrainz
+// does. Anything else counts as missing.
+func parseRetryAfter(header string) time.Duration {
+	seconds, err := strconv.Atoi(header)
+	if err != nil || seconds < 0 {
+		return defaultRetryAfter
+	}
+	return time.Duration(seconds) * time.Second
 }
