@@ -195,3 +195,21 @@ func TestTimeoutGettersFallBackToDefaults(t *testing.T) {
 		t.Errorf("GetHTTPTimeout() = %v, want 1s", got)
 	}
 }
+
+func TestGetUserAgent(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"application", Config{AppName: "my-player", AppVersion: "1.2.0"}, "my-player/1.2.0 ( " + projectURL + " )"},
+		{"built by hand", Config{}, AppName + "/" + AppVersion + " ( " + projectURL + " )"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.GetUserAgent(); got != tt.want {
+				t.Errorf("GetUserAgent() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

@@ -73,6 +73,22 @@ func TestFetchReleaseByToc(t *testing.T) {
 	assertSampleRelease(t, info)
 }
 
+func TestFetchJSONUserAgent(t *testing.T) {
+	cfg := &config.Config{AppName: "my-player", AppVersion: "1.2.0", GnuHelloEmail: "me@example.com"}
+	stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.UserAgent(), cfg.GetUserAgent(); got != want {
+			t.Errorf("User-Agent = %q, want %q", got, want)
+		}
+		if _, err := w.Write([]byte(releaseJSON)); err != nil {
+			t.Errorf("writing response: %v", err)
+		}
+	})
+
+	if _, err := FetchReleaseByID(context.Background(), cfg, "mb-123"); err != nil {
+		t.Fatalf("FetchReleaseByID() error = %v", err)
+	}
+}
+
 func TestFetchReleaseByTocNoMatch(t *testing.T) {
 	stubServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if _, err := w.Write([]byte(`{"releases": []}`)); err != nil {
