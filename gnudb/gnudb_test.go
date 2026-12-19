@@ -1,11 +1,14 @@
 package gnudb
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 )
@@ -50,7 +53,7 @@ func TestFetchDiscInfo(t *testing.T) {
 	query := "210 OK\nFound exact matches, list follows\nrock abcd1234 The Artist / The Album\n.\n"
 	cfg := gnudbStub(t, query, gnudbReadBody)
 
-	info, err := FetchDiscInfo(cfg, "abcd1234+2+150+1500+200")
+	info, err := FetchDiscInfo(context.Background(), cfg, "abcd1234+2+150+1500+200")
 	if err != nil {
 		t.Fatalf("FetchDiscInfo() error = %v", err)
 	}
@@ -67,7 +70,7 @@ func TestFetchDiscInfo(t *testing.T) {
 
 func TestFetchDiscInfoNoMatch(t *testing.T) {
 	cfg := gnudbStub(t, "202 No match found\n", gnudbReadBody)
-	if _, err := FetchDiscInfo(cfg, "deadbeef+1+150+200"); err == nil {
+	if _, err := FetchDiscInfo(context.Background(), cfg, "deadbeef+1+150+200"); err == nil {
 		t.Fatal("expected error when GNUDB reports no match, got nil")
 	}
 }
@@ -190,5 +193,51 @@ func TestParseGNUDBResponseIssue9(t *testing.T) {
 	// Last track confirms nothing shifted.
 	if want := `Diam's / Diam's - Dj (2003)`; info.Tracks[20] != want {
 		t.Errorf("track 20 = %q, want %q", info.Tracks[20], want)
+	}
+}
+
+func TestFetchDiscInfoCancelled(t *testing.T) {
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) }) // runs before srv.Close
+	cfg := &config.Config{GnuHelloEmail: "tester@example.com", GnuDbUrl: srv.URL}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	_, err := FetchDiscInfo(ctx, cfg, "abcd1234+2+150+1500+200")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("FetchDiscInfo() error = %v, want context.Canceled", err)
+	}
+	// The transport error quotes the request URL: the hello email must not leak.
+	if strings.Contains(err.Error(), "tester@example.com") {
+		t.Errorf("error leaks the hello email: %v", err)
+	}
+}
+
+func TestFetchDiscInfoTimeout(t *testing.T) {
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) })
+	cfg := &config.Config{GnuHelloEmail: "tester@example.com", GnuDbUrl: srv.URL, HTTPTimeout: 50 * time.Millisecond}
+
+	start := time.Now()
+	if _, err := FetchDiscInfo(context.Background(), cfg, "abcd1234+2+150+1500+200"); err == nil {
+		t.Fatal("expected a timeout error, got nil")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("request took %v, the 50ms timeout was not applied", elapsed)
 	}
 }

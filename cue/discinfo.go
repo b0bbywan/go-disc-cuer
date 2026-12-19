@@ -1,13 +1,16 @@
 package cue
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/gnudb"
@@ -21,24 +24,37 @@ import (
 var coverArtURL = "https://coverartarchive.org/release"
 
 // ensureCoverArt downloads the front cover into the cache when info has none.
-// Failures are logged, not fatal: a sheet without cover is still valid.
-func ensureCoverArt(cacheLocation string, info *types.DiscInfo, id string) {
+// A failed download is logged, not fatal: a sheet without cover is still valid.
+// The end of ctx is the exception and is returned: the sheet would otherwise be
+// cached without a cover only because the download was cut short.
+func ensureCoverArt(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id string) error {
 	if info.CoverArtPath != "" {
-		return
+		return nil
 	}
-	dst := utils.CacheCoverArtPath(cacheLocation, id)
-	if err := fetchCoverArt(info.ID, dst); err != nil {
+	dst := utils.CacheCoverArtPath(cfg.GetCacheLocation(), id)
+	if err := fetchCoverArt(ctx, cfg.GetCoverArtTimeout(), info.ID, dst); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("cover art: %w", ctxErr)
+		}
 		log.Printf("cover art: %v", err)
-		return
+		return nil
 	}
 	info.CoverArtPath = dst
+	return nil
 }
 
 // fetchCoverArt saves the Cover Art Archive front image for a MusicBrainz id.
-func fetchCoverArt(mbID, dst string) error {
+// The request is bound to ctx and limited to timeout, download included. dst is
+// replaced only by a complete image: a failed download leaves nothing behind.
+func fetchCoverArt(ctx context.Context, timeout time.Duration, mbID, dst string) error {
 	url := fmt.Sprintf("%s/%s/front", coverArtURL, mbID)
 	log.Printf("cover art: GET %s", url)
-	resp, err := http.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -50,23 +66,55 @@ func fetchCoverArt(mbID, dst string) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
+	return writeAtomic(dst, resp.Body)
+}
 
-	file, err := os.Create(dst)
+// writeAtomic writes r to path through a temporary file in the same folder,
+// renamed into place only once complete, so path never holds a partial file:
+// an interrupted write must not leave a truncated sheet or cover in the cache.
+func writeAtomic(path string, r io.Reader) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := file.Close(); err != nil {
-			log.Printf("cover art: closing %s: %v", dst, err)
+		if err != nil {
+			_ = os.Remove(tmp.Name())
 		}
 	}()
-
-	_, err = io.Copy(file, resp.Body)
-	return err
+	if _, err = io.Copy(tmp, r); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
+// lookup fetches disc metadata from one source.
+type lookup func(ctx context.Context) (*types.DiscInfo, error)
+
 // fetchDiscInfoConcurrently queries GNUDB and MusicBrainz in parallel by TOC.
-func fetchDiscInfoConcurrently(cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
+func fetchDiscInfoConcurrently(ctx context.Context, cfg *config.Config, gnuToc, mbToc string) (*types.DiscInfo, error) {
+	return lookupConcurrently(ctx,
+		func(ctx context.Context) (*types.DiscInfo, error) {
+			return gnudb.FetchDiscInfo(ctx, cfg, strings.ReplaceAll(gnuToc, " ", "+"))
+		},
+		func(ctx context.Context) (*types.DiscInfo, error) {
+			return musicbrainz.FetchReleaseByToc(ctx, cfg, strings.ReplaceAll(mbToc, " ", "+"))
+		},
+	)
+}
+
+// lookupConcurrently runs both lookups in parallel and keeps what
+// selectDiscInfo picks. It returns only once both lookups have returned, so no
+// goroutine outlives it; each lookup is expected to return soon after ctx ends.
+// When ctx ends, it returns ctx's error even if one lookup already answered.
+func lookupConcurrently(ctx context.Context, gnudbLookup, mbLookup lookup) (*types.DiscInfo, error) {
 	var wg sync.WaitGroup
 	var gnudbInfo, mbInfo *types.DiscInfo
 	var gnudbErr, mbErr error
@@ -74,14 +122,19 @@ func fetchDiscInfoConcurrently(cfg *config.Config, gnuToc, mbToc string) (*types
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		gnudbInfo, gnudbErr = gnudb.FetchDiscInfo(cfg, strings.ReplaceAll(gnuToc, " ", "+"))
+		gnudbInfo, gnudbErr = gnudbLookup(ctx)
 	}()
 	go func() {
 		defer wg.Done()
-		mbInfo, mbErr = musicbrainz.FetchReleaseByToc(strings.ReplaceAll(mbToc, " ", "+"))
+		mbInfo, mbErr = mbLookup(ctx)
 	}()
 	wg.Wait()
 
+	// One lookup may have answered before ctx ended. Settling for it would
+	// cache a sheet the caller gave up on, possibly without the MusicBrainz id.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return selectDiscInfo(gnudbInfo, gnudbErr, mbInfo, mbErr)
 }
 

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -22,13 +24,23 @@ const AppName = "disc-cuer"
 // "dev" placeholder marks an unstamped local build.
 var AppVersion = "dev"
 
+// Default HTTP timeouts, used when the matching Config field is zero. Each one
+// bounds a single request, response body included, on top of any deadline the
+// caller's context carries.
+const (
+	DefaultHTTPTimeout     = 10 * time.Second // GNUDB and MusicBrainz requests
+	DefaultCoverArtTimeout = 30 * time.Second // Cover Art Archive, which redirects to the slower archive.org
+)
+
 type Config struct {
-	AppName       string
-	AppVersion    string
-	GnuHelloEmail string
-	GnuDbUrl      string
-	CacheLocation string
-	Device        string
+	AppName         string
+	AppVersion      string
+	GnuHelloEmail   string
+	GnuDbUrl        string
+	CacheLocation   string
+	Device          string
+	HTTPTimeout     time.Duration // metadata requests; zero means DefaultHTTPTimeout
+	CoverArtTimeout time.Duration // cover art download; zero means DefaultCoverArtTimeout
 }
 
 // NewDefaultConfig creates a Config struct with default application settings.
@@ -63,6 +75,8 @@ func NewConfig(appName, appVersion, baseCacheFolder string) (*Config, error) {
 	viper.SetDefault("gnuHelloEmail", "")
 	viper.SetDefault("gnuDbUrl", "https://gnudb.gnudb.org")
 	viper.SetDefault("device", "/dev/sr0")
+	viper.SetDefault("httpTimeout", DefaultHTTPTimeout)
+	viper.SetDefault("coverArtTimeout", DefaultCoverArtTimeout)
 
 	// Load configuration paths and environment variables
 	viper.SetConfigName("config")
@@ -83,12 +97,14 @@ func NewConfig(appName, appVersion, baseCacheFolder string) (*Config, error) {
 
 	// Populate the Config struct
 	config := &Config{
-		AppName:       appName,
-		AppVersion:    appVersion,
-		CacheLocation: viper.GetString("cacheLocation"),
-		GnuHelloEmail: viper.GetString("gnuHelloEmail"),
-		GnuDbUrl:      viper.GetString("gnuDbUrl"),
-		Device:        viper.GetString("device"),
+		AppName:         appName,
+		AppVersion:      appVersion,
+		CacheLocation:   viper.GetString("cacheLocation"),
+		GnuHelloEmail:   viper.GetString("gnuHelloEmail"),
+		GnuDbUrl:        viper.GetString("gnuDbUrl"),
+		Device:          viper.GetString("device"),
+		HTTPTimeout:     getTimeout("httpTimeout"),
+		CoverArtTimeout: getTimeout("coverArtTimeout"),
 	}
 
 	// Validate required fields
@@ -105,6 +121,33 @@ func NewConfig(appName, appVersion, baseCacheFolder string) (*Config, error) {
 //   - string: The cache folder path.
 func (c *Config) GetCacheLocation() string {
 	return c.CacheLocation
+}
+
+// GetHTTPTimeout returns the timeout of one GNUDB or MusicBrainz request.
+func (c *Config) GetHTTPTimeout() time.Duration {
+	return orDefault(c.HTTPTimeout, DefaultHTTPTimeout)
+}
+
+// GetCoverArtTimeout returns the timeout of one cover art download.
+func (c *Config) GetCoverArtTimeout() time.Duration {
+	return orDefault(c.CoverArtTimeout, DefaultCoverArtTimeout)
+}
+
+// getTimeout reads a duration such as "30s" or "1m" from viper. A number without
+// a unit counts as seconds: viper alone would read it as nanoseconds, and every
+// request would time out at once.
+func getTimeout(key string) time.Duration {
+	if seconds, err := strconv.ParseFloat(viper.GetString(key), 64); err == nil {
+		return time.Duration(seconds * float64(time.Second))
+	}
+	return viper.GetDuration(key)
+}
+
+func orDefault(d, def time.Duration) time.Duration {
+	if d <= 0 {
+		return def
+	}
+	return d
 }
 
 func getCacheFolder(baseCacheFolder, appName string) string {

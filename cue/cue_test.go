@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,7 +103,7 @@ func TestWriteCreatesSheet(t *testing.T) {
 		CoverArtPath: "/already/set.jpg", // non-empty: skips network cover fetch
 	}
 
-	got, err := write(dir, info, id, path)
+	got, err := write(context.Background(), &config.Config{CacheLocation: dir}, info, id, path)
 	if err != nil {
 		t.Fatalf("write() error = %v", err)
 	}
@@ -141,7 +142,8 @@ func TestGenerateReturnsCachedSheet(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("seeding cache dir: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("cached"), 0o644); err != nil {
+	const sheet = "TITLE \"cached\"\nFILE \"cdda:///1\" WAVE\n  TRACK 01 AUDIO\n"
+	if err := os.WriteFile(path, []byte(sheet), 0o644); err != nil {
 		t.Fatalf("seeding cache file: %v", err)
 	}
 
@@ -158,7 +160,7 @@ func TestGenerateReturnsCachedSheet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading sheet: %v", err)
 	}
-	if string(content) != "cached" {
+	if string(content) != sheet {
 		t.Errorf("cached sheet was overwritten, content = %q", content)
 	}
 }

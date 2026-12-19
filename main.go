@@ -3,8 +3,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/cue"
@@ -39,12 +43,16 @@ func main() {
 		log.Fatalf("error: failed to initialize %s config: %v", config.AppName, err)
 	}
 
-	if _, err = cue.New(cfg).Generate(cue.Options{
+	// Ctrl-C or SIGTERM cancels the lookup: nothing is left half-written in the cache.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	_, err = cue.New(cfg).GenerateContext(ctx, cue.Options{
 		Device:        getDevice(deviceFlag, cfg),
 		DiscID:        providedDiscID,
 		MusicBrainzID: musicbrainzID,
 		Overwrite:     overwrite,
-	}); err != nil {
+	})
+	stop()
+	if err != nil {
 		log.Fatalf("error: failed to generate playlist: %v", err)
 	}
 }
