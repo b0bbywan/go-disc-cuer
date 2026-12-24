@@ -1,5 +1,6 @@
-// Package cdrom reads the table of contents of an audio CD and computes its
-// FreeDB disc id, in pure Go. It gives the same TOC and id as libdiscid.
+// Package cdrom drives a CD drive and reads the table of contents of an audio
+// CD, in pure Go. It reads the TOC, ejects the disc and sets the read speed on
+// Linux, and computes the MusicBrainz TOC and FreeDB id as libdiscid does.
 package cdrom
 
 import (

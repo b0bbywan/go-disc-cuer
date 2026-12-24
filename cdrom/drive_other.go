@@ -17,3 +17,13 @@ var errUnsupported = errors.New("driving a CD drive is not supported on " + runt
 func Read(string) (*TOC, error) {
 	return nil, errUnsupported
 }
+
+// Eject is only implemented on Linux.
+func Eject(string) error {
+	return errUnsupported
+}
+
+// SetSpeed is only implemented on Linux.
+func SetSpeed(string, int) error {
+	return errUnsupported
+}
