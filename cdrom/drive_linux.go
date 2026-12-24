@@ -14,6 +14,8 @@ import (
 const (
 	cdromReadTOCHeader = 0x5305
 	cdromReadTOCEntry  = 0x5306
+	cdromEject         = 0x5309
+	cdromSelectSpeed   = 0x5322
 	cdromLBA           = 0x01
 	leadOutTrack       = 0xAA
 	ctrlData           = 0x04
@@ -97,6 +99,17 @@ func readEntry(fd, track int) (tocEntry, error) {
 	return e, err
 }
 
+// SetSpeed sets the read speed of the drive in device, or in DefaultDevice if
+// device is empty, as a multiple of the audio speed. 0 asks for the highest.
+func SetSpeed(device string, speed int) error {
+	return withDrive(device, openReadOnly, func(fd int) error {
+		if err := unix.IoctlSetInt(fd, cdromSelectSpeed, speed); err != nil {
+			return fmt.Errorf("set speed: %w", err)
+		}
+		return nil
+	})
+}
+
 // withDrive opens device, or DefaultDevice if device is empty, with open, runs
 // fn on its file descriptor, then closes it.
 func withDrive(device string, open func(string) (int, error), fn func(fd int) error) error {
@@ -118,9 +131,23 @@ func withDrive(device string, open func(string) (int, error), fn func(fd int) er
 	return nil
 }
 
+func openReadOnly(device string) (int, error) {
+	return unix.Open(device, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+}
+
 // openNonBlocking opens the drive even without a readable disc.
 func openNonBlocking(device string) (int, error) {
 	return unix.Open(device, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+}
+
+// openForEject opens the drive even without a readable disc. SCSI eject
+// commands need write access, so read-only is only a fallback.
+func openForEject(device string) (int, error) {
+	fd, err := unix.Open(device, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err == nil {
+		return fd, nil
+	}
+	return openNonBlocking(device)
 }
 
 func ioctl(fd int, req uintptr, arg unsafe.Pointer) error {
