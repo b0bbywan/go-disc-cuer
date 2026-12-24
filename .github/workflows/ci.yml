@@ -19,10 +19,10 @@ jobs:
         with:
           go-version: '1.23'
           cache: true
-      - name: Install libdiscid
-        run: make deps
       - name: Build
         run: make build
+      - name: Build release binaries
+        run: make dist
       - name: Test
         run: make test
 
@@ -34,8 +34,6 @@ jobs:
         with:
           go-version: '1.23'
           cache: true
-      - name: Install libdiscid
-        run: make deps
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:

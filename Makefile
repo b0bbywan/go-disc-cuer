@@ -12,30 +12,24 @@ LDFLAGS := -X $(MODULE)/config.AppVersion=$(VERSION)
 # golangci-lint version, kept in sync with the CI workflow.
 GOLANGCI_LINT_VERSION := v2.12.2
 
-.PHONY: all deps build dist test lint vet tidy clean
+.PHONY: all build dist test lint vet tidy clean
 
 all: build
 
-## deps: install the libdiscid build dependency (Debian/Ubuntu or Fedora).
-deps:
-	@if command -v apt-get >/dev/null 2>&1; then \
-		sudo apt-get update && sudo apt-get install -y libdiscid-dev; \
-	elif command -v dnf >/dev/null 2>&1; then \
-		sudo dnf install -y libdiscid libdiscid-devel; \
-	else \
-		echo "unsupported package manager: install the libdiscid dev headers manually" >&2; \
-		exit 1; \
-	fi
-
-## build: compile the binary with the version stamped in.
+## build: compile a static binary with the version stamped in.
 build:
-	$(GO) build -ldflags "$(LDFLAGS)" -o $(BINARY) .
+	CGO_ENABLED=0 $(GO) build -ldflags "$(LDFLAGS)" -o $(BINARY) .
 
-## dist: build the linux/amd64 release binary into $(DIST)/, named by OS/arch.
+## dist: build the static linux/amd64, linux/arm64 and linux/armhf release binaries into $(DIST)/.
+# GOARM=6 also runs on the ARMv6 boards (Raspberry Pi 1 and Zero).
 dist:
 	mkdir -p $(DIST)
-	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 		$(GO) build -ldflags "$(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-amd64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+		$(GO) build -ldflags "$(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-arm64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 \
+		$(GO) build -ldflags "$(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-armhf .
 
 ## test: run the full suite with the race detector and coverage.
 test:
