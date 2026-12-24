@@ -9,8 +9,7 @@ import (
 	"log"
 	"strings"
 
-	"go.uploadedlobster.com/discid"
-
+	"github.com/b0bbywan/go-disc-cuer/cdrom"
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/musicbrainz"
 	"github.com/b0bbywan/go-disc-cuer/types"
@@ -39,18 +38,12 @@ type discData struct {
 	mbToc  string
 }
 
-// readableDisc is a disc the flow can read TOCs from and then release.
-type readableDisc interface {
-	utils.Disc
-	Close()
-}
-
 // Generator writes CUE sheets for audio discs. Its hardware (drive) and network
 // (metadata) dependencies are injected at construction via Option, so tests can
 // run without a drive or network. Create one with New.
 type Generator struct {
 	cfg      *config.Config
-	openDisc func(device string) (readableDisc, error)
+	openDisc func(device string) (*cdrom.TOC, error)
 	resolve  func(ctx context.Context, opts Options, disc discData) (*types.DiscInfo, error)
 }
 
@@ -58,14 +51,12 @@ type Generator struct {
 // production code uses New's defaults (read the physical drive, query the network).
 type Option func(*Generator)
 
-// New returns a Generator that reads the physical drive via discid.Read and
+// New returns a Generator that reads the physical drive via cdrom.Read and
 // resolves metadata from GNUDB/MusicBrainz. Options override those defaults.
 func New(cfg *config.Config, opts ...Option) *Generator {
 	g := &Generator{
-		cfg: cfg,
-		openDisc: func(device string) (readableDisc, error) {
-			return discid.Read(device)
-		},
+		cfg:      cfg,
+		openDisc: cdrom.Read,
 	}
 	g.resolve = func(ctx context.Context, opts Options, disc discData) (*types.DiscInfo, error) {
 		return resolveInfo(ctx, g.cfg, opts, disc)
@@ -95,8 +86,8 @@ type Result struct {
 // (errors.Is matches context.Canceled or context.DeadlineExceeded) and writes
 // nothing to the cache: no sheet, and no sheet missing a cover because the
 // download was cut short. It also returns while the drive is being read, but the
-// libdiscid call itself cannot be interrupted: it finishes in the background and
-// keeps the drive busy until then. Each request is also limited on its own by the
+// read itself cannot be interrupted: it finishes in the background and keeps the
+// drive busy until then. Each request is also limited on its own by the
 // config's timeouts, whether or not ctx carries a deadline.
 func (g *Generator) Resolve(ctx context.Context, opts Options) (*Result, error) {
 	if g.cfg == nil {
@@ -169,48 +160,36 @@ func (g *Generator) GenerateContext(ctx context.Context, opts Options) (string, 
 
 // readDisc reads the drive once and computes the cache id and both TOCs.
 func (g *Generator) readDisc(ctx context.Context, device string) (discData, error) {
-	disc, err := g.openDiscContext(ctx, device)
+	toc, err := g.openDiscContext(ctx, device)
 	if err != nil {
 		return discData{}, err
 	}
-	defer disc.Close()
 
-	gnuToc, id, err := utils.GetTocAndDiscID(disc)
-	if err != nil {
-		return discData{}, err
-	}
-	mbToc, err := utils.GetMusicBrainzTOC(disc)
-	if err != nil {
-		return discData{}, fmt.Errorf("get musicbrainz toc: %w", err)
-	}
-	return discData{id: id, gnuToc: gnuToc, mbToc: mbToc}, nil
+	data := discData{id: toc.FreedbID(), gnuToc: toc.GnuTOC(), mbToc: toc.String()}
+	log.Printf("GNU TOC: %s", data.gnuToc)
+	log.Printf("MusicBrainz TOC: %s", data.mbToc)
+	return data, nil
 }
 
 // openDiscContext is openDisc returning as soon as ctx ends. The blocking
-// libdiscid call cannot be interrupted: once abandoned, it goes on in its
-// goroutine, which then closes the disc nobody is waiting for.
-func (g *Generator) openDiscContext(ctx context.Context, device string) (readableDisc, error) {
+// read cannot be interrupted: once abandoned, it goes on in its goroutine,
+// whose result nobody reads.
+func (g *Generator) openDiscContext(ctx context.Context, device string) (*cdrom.TOC, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	type result struct {
-		disc readableDisc
-		err  error
+		toc *cdrom.TOC
+		err error
 	}
-	opened := make(chan result)
+	opened := make(chan result, 1) // lets an abandoned read end
 	go func() {
-		disc, err := g.openDisc(device)
-		select {
-		case opened <- result{disc, err}:
-		case <-ctx.Done():
-			if err == nil {
-				disc.Close()
-			}
-		}
+		toc, err := g.openDisc(device)
+		opened <- result{toc, err}
 	}()
 	select {
 	case res := <-opened:
-		return res.disc, res.err
+		return res.toc, res.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -252,8 +231,8 @@ func write(ctx context.Context, cfg *config.Config, info *types.DiscInfo, id, pa
 }
 
 // withDiscOpener injects a drive opener, letting tests parse a disc from a TOC
-// string (discid.Parse) instead of reading physical hardware.
-func withDiscOpener(fn func(device string) (readableDisc, error)) Option {
+// string (cdrom.Parse) instead of reading physical hardware.
+func withDiscOpener(fn func(device string) (*cdrom.TOC, error)) Option {
 	return func(g *Generator) { g.openDisc = fn }
 }
 
