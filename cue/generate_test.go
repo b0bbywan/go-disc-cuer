@@ -9,14 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"go.uploadedlobster.com/discid"
-
+	"github.com/b0bbywan/go-disc-cuer/cdrom"
 	"github.com/b0bbywan/go-disc-cuer/config"
 	"github.com/b0bbywan/go-disc-cuer/types"
 	"github.com/b0bbywan/go-disc-cuer/utils"
 )
 
-// issue9MBTOC is the MusicBrainz TOC of the disc from issue #9; discid.Parse
+// issue9MBTOC is the MusicBrainz TOC of the disc from issue #9; cdrom.Parse
 // turns it into a real disc so the whole flow runs without a drive.
 const (
 	issue9MBTOC  = "1 21 347590 150 15947 29333 47188 62249 81995 99079 118776 131854 146350 163525 182410 195995 209445 227574 243154 257085 272920 292952 308907 327349"
@@ -26,8 +25,8 @@ const (
 // parsedDiscOpener builds a disc opener that parses a TOC string instead of
 // reading physical hardware.
 func parsedDiscOpener(toc string) Option {
-	return withDiscOpener(func(string) (readableDisc, error) {
-		return discid.Parse(toc)
+	return withDiscOpener(func(string) (*cdrom.TOC, error) {
+		return cdrom.Parse(toc)
 	})
 }
 
@@ -117,7 +116,7 @@ func TestGenerateOverwrite(t *testing.T) {
 func TestGenerateOpenDiscError(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{CacheLocation: t.TempDir()}
-	g := New(cfg, withDiscOpener(func(string) (readableDisc, error) {
+	g := New(cfg, withDiscOpener(func(string) (*cdrom.TOC, error) {
 		return nil, errors.New("no drive")
 	}))
 
@@ -263,9 +262,9 @@ func TestResolveCancelledDuringLookup(t *testing.T) {
 func TestResolveAlreadyCancelled(t *testing.T) {
 	t.Parallel()
 	opened := false
-	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (readableDisc, error) {
+	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (*cdrom.TOC, error) {
 		opened = true
-		return discid.Parse(issue9MBTOC)
+		return cdrom.Parse(issue9MBTOC)
 	}))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -278,25 +277,14 @@ func TestResolveAlreadyCancelled(t *testing.T) {
 	}
 }
 
-// closeSpy reports when the disc it wraps is closed.
-type closeSpy struct {
-	readableDisc
-	closed chan struct{}
-}
-
-func (d closeSpy) Close() {
-	d.readableDisc.Close()
-	close(d.closed)
-}
-
 func TestResolveCancelledDuringDiscRead(t *testing.T) {
 	t.Parallel()
-	reading, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (readableDisc, error) {
+	reading, release := make(chan struct{}), make(chan struct{})
+	defer close(release) // lets the abandoned read end
+	g := New(&config.Config{CacheLocation: t.TempDir()}, withDiscOpener(func(string) (*cdrom.TOC, error) {
 		close(reading)
 		<-release // a drive that does not answer
-		disc, err := discid.Parse(issue9MBTOC)
-		return closeSpy{disc, closed}, err
+		return cdrom.Parse(issue9MBTOC)
 	}))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -316,13 +304,5 @@ func TestResolveCancelledDuringDiscRead(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("Resolve() still waits for the drive after cancellation")
-	}
-
-	// The abandoned read ends later: its disc must still be released.
-	close(release)
-	select {
-	case <-closed:
-	case <-time.After(5 * time.Second):
-		t.Error("the disc of an abandoned read was never closed")
 	}
 }
