@@ -21,12 +21,11 @@
   </p>
   <p align="center">
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white" alt="Go" /></a>
-  <a href="https://musicbrainz.org/doc/libdiscid"><img src="https://img.shields.io/badge/libdiscid-2E6DB4" alt="libdiscid" /></a>
   </p>
 
 ## Features
 
-- **Disc ID Calculation**: Uses `libdiscid` to compute MusicBrainz and GNUDB compatible disc IDs.
+- **Disc ID Calculation**: Reads the disc's table of contents in pure Go and computes the MusicBrainz TOC and the GNUDB (FreeDB) disc ID, as `libdiscid` does. Reading a drive works on Linux only.
 - **Metadata Integration**: Fetch track and album metadata from GNUDB or MusicBrainz.
 - **Fix Incorrect CUE Files**: Force the use of a specific MusicBrainz release to correct or regenerate CUE files.
 - **Configurable**: Allows configuration through files, environment variables, and command-line flags.
@@ -34,7 +33,8 @@
 ## Installation
 
 ### From Releases
-Download the prebuilt `linux/amd64` binary attached to the
+Download the prebuilt static binary for your architecture (`linux-amd64`,
+`linux-arm64` or `linux-armhf`) attached to the
 [latest release](https://github.com/b0bbywan/go-disc-cuer/releases):
 
 ```bash
@@ -44,7 +44,7 @@ chmod +x disc-cuer
 sudo mv disc-cuer /usr/local/bin/
 ```
 
-You still need `libdiscid` installed at runtime (see the dependency step below).
+The binaries have no runtime dependency.
 
 ### From Source
 1. Clone the repository:
@@ -52,26 +52,19 @@ You still need `libdiscid` installed at runtime (see the dependency step below).
     git clone https://github.com/b0bbywan/go-disc-cuer.git
     cd go-disc-cuer
     ```
-2. Install dependencies (`libdiscid`):
-    ```bash
-    make deps
-    # or manually:
-    #   Debian:  sudo apt install libdiscid0 libdiscid-dev
-    #   Fedora:  sudo dnf install libdiscid libdiscid-devel
-    ```
-
-3. Build the binary (the version is stamped from `git describe`):
+2. Build the binary (the version is stamped from `git describe`):
     ```bash
     make build
     ```
 
-4. (Optional) Install globally:
+3. (Optional) Install globally:
     ```bash
     sudo mv disc-cuer /usr/local/bin/
     ```
 
-Other Makefile targets: `make test` (race + coverage), `make lint`, `make dist`
-(linux/amd64 release binary into `dist/`), `make clean`.
+Other Makefile targets: `make test` (race + coverage, needs a C compiler for the
+race detector), `make lint`, `make dist` (linux/amd64, linux/arm64 and
+linux/armhf release binaries into `dist/`), `make clean`.
 
 ## Usage
 1. Basic Command
@@ -159,11 +152,12 @@ and target a specific release.
 ## Project Structure
 - `main.go`: Entry point and CLI flag parsing.
 - `cue/`: Flow orchestration (`Generate`), CUE rendering, and cover-art fetching.
+- `cdrom/`: CD drive access, TOC and disc-id computation.
 - `gnudb/`: GNUDB (CDDB protocol) integration.
 - `musicbrainz/`: MusicBrainz web-service integration.
 - `config/`: Configuration package built on github.com/spf13/viper.
 - `types/`: Shared `DiscInfo` model and MusicBrainz JSON structs.
-- `utils/`: TOC/disc-id computation and cache-path helpers.
+- `utils/`: Cache-path helpers.
 
 
 ## Contributing
