@@ -25,6 +25,8 @@ jobs:
         run: make dist
       - name: Test
         run: make test
+      - name: Test on 32 bits
+        run: make test-32bit
 
   lint:
     runs-on: ubuntu-latest

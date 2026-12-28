@@ -12,7 +12,7 @@ LDFLAGS := -X $(MODULE)/config.AppVersion=$(VERSION)
 # golangci-lint version, kept in sync with the CI workflow.
 GOLANGCI_LINT_VERSION := v2.12.2
 
-.PHONY: all build dist test lint vet tidy clean
+.PHONY: all build dist test test-32bit lint vet tidy clean
 
 all: build
 
@@ -34,6 +34,11 @@ dist:
 ## test: run the full suite with the race detector and coverage.
 test:
 	$(GO) test -race -coverprofile=coverage.out ./...
+
+## test-32bit: run the suite where int is 32 bits, as on armhf.
+# 386 runs on an amd64 machine without emulation. It has no race detector.
+test-32bit:
+	CGO_ENABLED=0 GOARCH=386 $(GO) test ./...
 
 ## lint: run golangci-lint (installs the pinned version if absent).
 lint:
