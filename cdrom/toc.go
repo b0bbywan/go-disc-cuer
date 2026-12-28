@@ -78,7 +78,8 @@ func (t *TOC) FreedbID() string {
 		n += digitSum(offset(track) / sectorsPerSecond)
 	}
 	length := t.LeadOut/sectorsPerSecond - offset(1)/sectorsPerSecond
-	return fmt.Sprintf("%08x", (n%0xff)<<24|length<<8|t.Last())
+	// The first byte overflows the int of a 32-bit platform from 0x80 on.
+	return fmt.Sprintf("%08x", uint32(n%0xff)<<24|uint32(length)<<8|uint32(t.Last()))
 }
 
 func digitSum(n int) int {

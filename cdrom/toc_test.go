@@ -17,6 +17,8 @@ func TestParse(t *testing.T) {
 		// The disc of issue #9.
 		{"1 21 347590 150 15947 29333 47188 62249 81995 99079 118776 131854 146350 163525 182410 195995 209445 227574 243154 257085 272920 292952 308907 327349", "23121815", 21, 4634},
 		{"1 1 60150 150", "02032001", 1, 802},
+		// The id does not fit in the int of a 32-bit platform.
+		{"1 17 247911 150 3958 18625 39689 56553 57500 74255 94065 113249 114196 129120 149437 167943 171253 186437 210296 231186", "ed0ce711", 17, 3305},
 		// The first track is not 1: libdiscid counts tracks 1 to Last anyway.
 		{"2 4 60150 250 20150 40150", "20032204", 4, 802},
 		// Offsets libdiscid accepts: equal, negative, at the lead-out.
