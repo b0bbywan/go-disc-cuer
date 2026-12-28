@@ -1,10 +1,10 @@
 module github.com/b0bbywan/go-disc-cuer
 
-go 1.23.0
+go 1.26.0
 
 require (
 	github.com/spf13/viper v1.21.0
-	golang.org/x/sys v0.29.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
