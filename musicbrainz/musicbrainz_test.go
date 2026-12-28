@@ -193,7 +193,7 @@ func TestParseRetryAfter(t *testing.T) {
 }
 
 func TestConvertReleaseToDiscInfo(t *testing.T) {
-	release := types.MBRelease{
+	release := mbRelease{
 		ID:    "id-1",
 		Title: "Title",
 		Date:  "1999",
@@ -213,21 +213,21 @@ func TestConvertReleaseToDiscInfo(t *testing.T) {
 }
 
 func TestConvertReleaseToDiscInfoMissingData(t *testing.T) {
-	withArtist := types.MBRelease{ID: "id-1"}
+	withArtist := mbRelease{ID: "id-1"}
 	withArtist.ArtistCredit = append(withArtist.ArtistCredit, struct{ Name string }{Name: "Artist"})
 
-	withMedia := types.MBRelease{ID: "id-2"}
+	withMedia := mbRelease{ID: "id-2"}
 	withMedia.Media = append(withMedia.Media, struct {
 		Tracks []struct{ Title string }
 	}{})
 
 	tests := []struct {
 		name    string
-		release types.MBRelease
+		release mbRelease
 	}{
 		{name: "no media", release: withArtist},
 		{name: "no artist credit", release: withMedia},
-		{name: "empty release", release: types.MBRelease{ID: "id-3"}},
+		{name: "empty release", release: mbRelease{ID: "id-3"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
