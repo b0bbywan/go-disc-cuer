@@ -37,6 +37,22 @@ func (e *busyError) Error() string {
 	return fmt.Sprintf("server busy: status code %d from %s", http.StatusServiceUnavailable, e.url)
 }
 
+type mbRelease struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Date         string `json:"date"`
+	ArtistCredit []struct {
+		Name string
+	} `json:"artist-credit"`
+	Media []struct {
+		Tracks []struct{ Title string }
+	} `json:"media"`
+}
+
+type mbReleaseResult struct {
+	Releases []mbRelease `json:"releases"`
+}
+
 // FetchReleaseByID fetches a MusicBrainz release's information based on its release ID.
 //
 // Parameters:
@@ -49,7 +65,7 @@ func (e *busyError) Error() string {
 //   - error: An error if the release data cannot be fetched or parsed.
 func FetchReleaseByID(ctx context.Context, cfg *config.Config, releaseID string) (*types.DiscInfo, error) {
 	url := fmt.Sprintf("%s/release/%s?inc=artists+recordings&fmt=json", mbURL, releaseID)
-	var release types.MBRelease
+	var release mbRelease
 	if err := fetchJSON(ctx, cfg, url, &release); err != nil {
 		return nil, err
 	}
@@ -69,7 +85,7 @@ func FetchReleaseByID(ctx context.Context, cfg *config.Config, releaseID string)
 //   - error: An error if no release data is found or if the request fails.
 func FetchReleaseByToc(ctx context.Context, cfg *config.Config, mbToc string) (*types.DiscInfo, error) {
 	url := fmt.Sprintf("%s/discid/-?toc=%s&inc=artists+recordings&fmt=json", mbURL, mbToc)
-	var result types.ReleaseResult
+	var result mbReleaseResult
 	if err := fetchJSON(ctx, cfg, url, &result); err != nil {
 		return nil, err
 	}
@@ -85,12 +101,12 @@ func FetchReleaseByToc(ctx context.Context, cfg *config.Config, mbToc string) (*
 // convertReleaseToDiscInfo converts a MusicBrainz release object to a DiscInfo object.
 //
 // Parameters:
-//   - release (types.MBRelease): A MusicBrainz release object containing the metadata.
+//   - release (mbRelease): A MusicBrainz release object containing the metadata.
 //
 // Returns:
 //   - *types.DiscInfo: A struct with the converted disc information (artist, title, release date, tracks).
 //   - error: An error if any data is missing or cannot be converted.
-func convertReleaseToDiscInfo(release types.MBRelease) (*types.DiscInfo, error) {
+func convertReleaseToDiscInfo(release mbRelease) (*types.DiscInfo, error) {
 	if len(release.Media) == 0 {
 		return nil, fmt.Errorf("release %s has no media", release.ID)
 	}
