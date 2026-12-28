@@ -156,7 +156,7 @@ and target a specific release.
 - `gnudb/`: GNUDB (CDDB protocol) integration.
 - `musicbrainz/`: MusicBrainz web-service integration.
 - `config/`: Configuration package built on github.com/spf13/viper.
-- `types/`: Shared `DiscInfo` model and MusicBrainz JSON structs.
+- `types/`: Shared `DiscInfo` model.
 - `utils/`: Cache-path helpers.
 
 
