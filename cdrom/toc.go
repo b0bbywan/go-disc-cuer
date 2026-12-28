@@ -13,11 +13,13 @@ import (
 const (
 	// pregap is the 2 s before track 1. MusicBrainz and FreeDB count it in
 	// every offset, the drive does not.
-	pregap           = 150
-	sectorsPerSecond = 75
-	maxTrack         = 99
-	maxLeadOut       = 90 * 60 * sectorsPerSecond // libdiscid's limit
+	pregap     = 150
+	maxTrack   = 99
+	maxLeadOut = 90 * 60 * SectorsPerSecond // libdiscid's limit
 )
+
+// SectorsPerSecond is how many sectors of the TOC offsets last a second.
+const SectorsPerSecond = 75
 
 // TOC is the table of contents of the audio session of a CD. Offsets are in
 // sectors from the start of the disc, pregap included.
@@ -34,7 +36,7 @@ func (t *TOC) Last() int {
 
 // Seconds returns the disc length in whole seconds.
 func (t *TOC) Seconds() int {
-	return t.LeadOut / sectorsPerSecond
+	return t.LeadOut / SectorsPerSecond
 }
 
 // String returns the TOC as MusicBrainz takes it: first and last track
@@ -75,9 +77,9 @@ func (t *TOC) FreedbID() string {
 	}
 	n := 0
 	for track := 1; track <= t.Last(); track++ {
-		n += digitSum(offset(track) / sectorsPerSecond)
+		n += digitSum(offset(track) / SectorsPerSecond)
 	}
-	length := t.LeadOut/sectorsPerSecond - offset(1)/sectorsPerSecond
+	length := t.LeadOut/SectorsPerSecond - offset(1)/SectorsPerSecond
 	// The first byte overflows the int of a 32-bit platform from 0x80 on.
 	return fmt.Sprintf("%08x", uint32(n%0xff)<<24|uint32(length)<<8|uint32(t.Last()))
 }

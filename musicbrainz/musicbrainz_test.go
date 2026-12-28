@@ -3,6 +3,7 @@ package musicbrainz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,9 @@ func stubServer(t *testing.T, handler http.HandlerFunc) {
 	mbURL = srv.URL
 	t.Cleanup(func() { mbURL = prev })
 }
+
+// testToc is a disc of two tracks of 200 s.
+const testToc = "1+2+30150+150+15150"
 
 const releaseJSON = `{
 	"id": "mb-123",
@@ -66,11 +70,73 @@ func TestFetchReleaseByToc(t *testing.T) {
 		}
 	})
 
-	info, err := FetchReleaseByToc(context.Background(), &config.Config{}, "1+2+3")
+	info, err := FetchReleaseByToc(context.Background(), &config.Config{}, testToc)
 	if err != nil {
 		t.Fatalf("FetchReleaseByToc() error = %v", err)
 	}
 	assertSampleRelease(t, info)
+}
+
+// medium is the JSON of a medium with a track per length, in milliseconds,
+// titled "<name> <number>".
+func medium(name string, lengths ...string) string {
+	tracks := make([]string, len(lengths))
+	for i, length := range lengths {
+		tracks[i] = fmt.Sprintf(`{"title": "%s %d", "length": %s}`, name, i+1, length)
+	}
+	return `{"tracks": [` + strings.Join(tracks, ",") + `]}`
+}
+
+// MusicBrainz also answers with discs whose tracks only start at about the same
+// offsets, in any order.
+func TestFetchReleaseByTocBestMatch(t *testing.T) {
+	exact := medium("exact", "200000", "200400")
+	far := medium("far", "240000", "160000")
+	for _, tt := range []struct {
+		name     string
+		releases [][]string // the media of each release
+		want     string
+	}{
+		{"closest is not first", [][]string{{far}, {exact}}, "exact 1"},
+		{"closest is first", [][]string{{exact}, {far}}, "exact 1"},
+		{"second disc of a release", [][]string{{far, exact}}, "exact 1"},
+		{"none is close", [][]string{{medium("farther", "300000", "100000")}, {far}}, "far 1"},
+		{"another number of tracks", [][]string{{medium("short", "200000")}, {far}}, "far 1"},
+		{"unknown lengths", [][]string{{medium("unknown", "null", "null")}, {far}}, "far 1"},
+		{"some unknown lengths", [][]string{{far}, {medium("partial", "null", "200000")}}, "partial 1"},
+		{"only unknown lengths", [][]string{{medium("short", "null"), medium("unknown", "null", "null")}}, "unknown 1"},
+		{"no medium with as many tracks", [][]string{{medium("short", "200000")}}, "short 1"},
+		{"release without media", [][]string{{}, {far}}, "far 1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			releases := make([]string, len(tt.releases))
+			for i, media := range tt.releases {
+				releases[i] = fmt.Sprintf(`{"id": "mb-%d", "artist-credit": [{"name": "Artist"}], "media": [%s]}`, i, strings.Join(media, ","))
+			}
+			stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if _, err := w.Write([]byte(`{"releases": [` + strings.Join(releases, ",") + `]}`)); err != nil {
+					t.Errorf("writing response: %v", err)
+				}
+			})
+
+			info, err := FetchReleaseByToc(context.Background(), &config.Config{}, testToc)
+			if err != nil {
+				t.Fatalf("FetchReleaseByToc() error = %v", err)
+			}
+			if info.Tracks[0] != tt.want {
+				t.Errorf("tracks = %q, want the first one to be %q", info.Tracks, tt.want)
+			}
+		})
+	}
+}
+
+func TestFetchReleaseByTocInvalid(t *testing.T) {
+	stubServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("request sent for an invalid TOC")
+	})
+	if _, err := FetchReleaseByToc(context.Background(), &config.Config{}, "1+2+3"); err == nil {
+		t.Error("FetchReleaseByToc() error = nil for an invalid TOC")
+	}
 }
 
 func TestFetchJSONUserAgent(t *testing.T) {
@@ -96,7 +162,7 @@ func TestFetchReleaseByTocNoMatch(t *testing.T) {
 		}
 	})
 
-	if _, err := FetchReleaseByToc(context.Background(), &config.Config{}, "1+2+3"); err == nil {
+	if _, err := FetchReleaseByToc(context.Background(), &config.Config{}, testToc); err == nil {
 		t.Fatal("expected error when no releases are returned, got nil")
 	}
 }
@@ -199,11 +265,9 @@ func TestConvertReleaseToDiscInfo(t *testing.T) {
 		Date:  "1999",
 	}
 	release.ArtistCredit = append(release.ArtistCredit, struct{ Name string }{Name: "Artist"})
-	release.Media = append(release.Media, struct {
-		Tracks []struct{ Title string }
-	}{Tracks: []struct{ Title string }{{Title: "Only"}}})
+	release.Media = []mbMedium{{Tracks: []mbTrack{{Title: "Only"}}}}
 
-	info, err := convertReleaseToDiscInfo(release)
+	info, err := convertReleaseToDiscInfo(release, 0)
 	if err != nil {
 		t.Fatalf("convertReleaseToDiscInfo() error = %v", err)
 	}
@@ -216,10 +280,7 @@ func TestConvertReleaseToDiscInfoMissingData(t *testing.T) {
 	withArtist := mbRelease{ID: "id-1"}
 	withArtist.ArtistCredit = append(withArtist.ArtistCredit, struct{ Name string }{Name: "Artist"})
 
-	withMedia := mbRelease{ID: "id-2"}
-	withMedia.Media = append(withMedia.Media, struct {
-		Tracks []struct{ Title string }
-	}{})
+	withMedia := mbRelease{ID: "id-2", Media: []mbMedium{{}}}
 
 	tests := []struct {
 		name    string
@@ -231,7 +292,7 @@ func TestConvertReleaseToDiscInfoMissingData(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := convertReleaseToDiscInfo(tt.release); err == nil {
+			if _, err := convertReleaseToDiscInfo(tt.release, 0); err == nil {
 				t.Errorf("convertReleaseToDiscInfo(%s) expected error, got nil", tt.name)
 			}
 		})
@@ -281,7 +342,7 @@ func TestFetchJSONTimeout(t *testing.T) {
 			cfg := &config.Config{HTTPTimeout: 50 * time.Millisecond}
 
 			start := time.Now()
-			if _, err := FetchReleaseByToc(context.Background(), cfg, "1+2+3"); err == nil {
+			if _, err := FetchReleaseByToc(context.Background(), cfg, testToc); err == nil {
 				t.Fatal("expected a timeout error, got nil")
 			}
 			if elapsed := time.Since(start); elapsed > 5*time.Second {
